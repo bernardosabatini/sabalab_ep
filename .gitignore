@@ -6,3 +6,5 @@
 *.asv
 *.mex*
 slprj/
+# compiled .NET bridge (built on first use)
+build/

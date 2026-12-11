@@ -1,4 +1,4 @@
-# sabalab_ep
+﻿# sabalab_ep
 
 Continuous electrophysiology acquisition in MATLAB (Data Acquisition Toolbox, NI-DAQmx).
 Records the chosen analog and digital inputs without interruption and streams every
@@ -58,8 +58,11 @@ ev = readEPEvents("...\ep_20261210_101500_events.jsonl");
 
 ## MultiClamp 700B
 
-`MultiClamp700B` wraps Molecular Devices' `AxMultiClampMsg.dll`. It needs MultiClamp
-700B Commander installed and running. **Not yet tested on hardware.**
+`MultiClamp700B` wraps Molecular Devices' `AxMultiClampMsg.dll` through a small .NET bridge
+(`src/dotnet/MultiClampMsg.cs`). The bridge is compiled on first use with the C# compiler built into
+Windows, so MATLAB needs no C compiler. MultiClamp 700B Commander must be running.
+Reading state is tested on channel 1 of amplifier 00106611; setting values is not yet tested.
+`MultiClamp700B.listAmplifiers()` shows what Commander can see.
 
 ```matlab
 mc = MultiClamp700B(Channel=1);
