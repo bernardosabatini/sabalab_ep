@@ -44,13 +44,15 @@ classdef EPAcquisition < handle
 
         % Optional object with a getState() method (e.g. MultiClamp700B);
         % its state is stored in each file's metadata. If it also has
-        % primaryScale(), the AI channel AmplifierAI is scaled automatically
-        % (pA for Im, mV for Vm), and the amplifier is polled every
-        % AmplifierPollSeconds: when mode, signal, gain or feedback resistor
-        % changes, an "amplifier" event is logged and a new file is started,
-        % so every file has a single scale.
+        % outputScales(), the AI channels wired to its primary (AmplifierAI)
+        % and secondary (AmplifierSecondaryAI) outputs are scaled
+        % automatically (pA for currents, mV for potentials), and the amplifier
+        % is polled every AmplifierPollSeconds: when mode, signal, gain or
+        % feedback resistor changes, an "amplifier" event is logged and a new
+        % file is started, so every file has a single scale.
         Amplifier = []
         AmplifierAI (1,1) double = rigConfig().aiCurrent
+        AmplifierSecondaryAI (1,1) double = rigConfig().aiSecondary
         AmplifierPollSeconds (1,1) double = 1
 
         Verbose (1,1) logical = true
@@ -77,8 +79,9 @@ classdef EPAcquisition < handle
         HookErrorCount = 0
         LastBlockTic = []
         AmpKey = ""
-        AmpScale = NaN
-        AmpUnits = ""
+        AmpScale = [NaN NaN]                 % [primary secondary]
+        AmpUnits = ["" ""]
+        AmpSignal = ["" ""]
         LastPollTic = []
         AmpPollFailed = false
     end
@@ -254,10 +257,13 @@ classdef EPAcquisition < handle
         function changed = pollAmplifier(obj)
             %POLLAMPLIFIER Refresh the amplifier channel's scale; true if it changed.
             changed = false;
-            if isempty(obj.Amplifier) || ~ismethod(obj.Amplifier, "primaryScale"), return; end
+            if isempty(obj.Amplifier) || ~ismethod(obj.Amplifier, "outputScales"), return; end
             obj.LastPollTic = tic;
             try
-                [s, u, key] = obj.Amplifier.primaryScale();
+                [sc, key] = obj.Amplifier.outputScales();
+                s = [sc.primary.scale sc.secondary.scale];
+                u = [sc.primary.units sc.secondary.units];
+                sig = [sc.primary.signal sc.secondary.signal];
             catch e
                 if ~obj.AmpPollFailed
                     warning("EPAcquisition:amp", "Amplifier poll failed (recording continues): %s", e.message);
@@ -268,10 +274,10 @@ classdef EPAcquisition < handle
             obj.AmpPollFailed = false;
             if key ~= obj.AmpKey
                 changed = obj.AmpKey ~= "";      % first poll is not a change
-                obj.AmpKey = key; obj.AmpScale = s; obj.AmpUnits = u;
+                obj.AmpKey = key; obj.AmpScale = s; obj.AmpUnits = u; obj.AmpSignal = sig;
                 if changed
                     obj.writeEvent(obj.ScansAcquired, "amplifier", key, ...
-                        struct("scale", s, "units", u));
+                        struct("scale", s, "units", u, "signal", sig));
                 end
             end
         end
@@ -347,12 +353,18 @@ classdef EPAcquisition < handle
 
         function c = channelInfo(obj)
             nAI = numel(obj.AIChannels);
-            c = struct("name", {}, "type", {}, "source", {}, "scale", {}, "units", {}, "range", {});
+            c = struct("name", {}, "type", {}, "source", {}, "scale", {}, "units", {}, "range", {}, "signal", {});
+            ampAI = [obj.AmplifierAI obj.AmplifierSecondaryAI];
             for k = 1:nAI
                 scale = pick(obj.AIScale, k, 1);
                 units = pick(obj.AIUnits, k, "V");
-                if obj.AIChannels(k) == obj.AmplifierAI && ~isnan(obj.AmpScale)
-                    scale = obj.AmpScale; units = obj.AmpUnits;   % from the amplifier's live state
+                signal = "";
+                j = find(ampAI == obj.AIChannels(k), 1);
+                if ~isempty(j) && ~isnan(obj.AmpScale(j))
+                    % from the amplifier's live state
+                    scale = obj.AmpScale(j); units = obj.AmpUnits(j);
+                    signal = ["primary " "secondary "] + obj.AmpSignal(j);
+                    signal = signal(j);
                 end
                 c(end+1) = struct( ...
                     "name", pick(obj.AINames, k, "ai" + obj.AIChannels(k)), ...
@@ -360,7 +372,8 @@ classdef EPAcquisition < handle
                     "source", obj.Device + "/ai" + obj.AIChannels(k), ...
                     "scale", scale, ...
                     "units", units, ...
-                    "range", obj.AIRange); %#ok<AGROW>
+                    "range", obj.AIRange, ...
+                    "signal", signal); %#ok<AGROW>
             end
             chans = obj.Daq.Channels;
             for k = nAI+1:numel(chans)
@@ -369,7 +382,7 @@ classdef EPAcquisition < handle
                     "name", pick(obj.DINames, j, string(chans(k).ID)), ...
                     "type", "digital", ...
                     "source", obj.Device + "/" + string(chans(k).ID), ...
-                    "scale", 1, "units", "", "range", [0 1]); %#ok<AGROW>
+                    "scale", 1, "units", "", "range", [0 1], "signal", ""); %#ok<AGROW>
             end
         end
 

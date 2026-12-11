@@ -78,21 +78,23 @@ s = mc.getAll();  ...  mc.restore(s);         % snapshot and put back (per mode)
 acq.Amplifier = mc;    % AI0 scaled automatically; settings saved in each file's .json
 ```
 
-Recording with `acq.Amplifier = mc` scales AI0 from the amplifier's live state. Im in VC
-and Icmd in IC are saved in pA, and Vm in mV. The amplifier is polled every second. When
+Recording with `acq.Amplifier = mc` scales AI0 (primary output) and AI1 (secondary output)
+from the amplifier's live state. Currents are saved in pA and potentials in mV, and each
+channel's `signal` field in the metadata names what it carried. The amplifier is polled every second. When
 mode, output signal, gain or feedback resistor changes, an `amplifier` event is logged and
 a new file starts, so each file has one scale. A change made in Commander can mis-scale up
 to one poll interval before the new file.
 
 Verified on the model cell (`tests/testMultiClampControl`, 48 checks, settings restored
 afterwards): every setting writes and reads back, and holding, signal selection and gain
-have the expected effect on AI0. Scales: VC Im and IC Icmd = Rf × gain V/A; Vm = 10 × gain
-V/V. SDK quirks found on the rig:
+have the expected effect on AI0/AI1. Scales, all multiplied by the output gain: Im = Rf V/A
+(primary in VC; secondary in VC and IC), Vm = 10 V/V (either output), secondary Vp = 1 V/V. SDK quirks found on the rig:
 
 - `TestSignalFrequency`: the SDK setter takes a *period* in seconds while the getter returns
   Hz. `set()` converts, so always pass Hz.
 - `SecondarySignalLPF` accepts only 10 kHz or 100 kHz (bypass).
-- In IC, the primary "Im" output does not reflect injected holding current. Use "Icmd".
+- In IC, the primary output's current signals ("Im", "Icmd") did not reliably follow injected
+  holding current, so they are saved unscaled. Record IC current on the secondary output ("Im").
 - The auto functions can take more than 3 s, so `run("Auto...")` allows 15 s.
 - Commander reports channel 2 as not open. Only channel 1 is in use.
 
@@ -100,8 +102,8 @@ V/V. SDK quirks found on the rig:
 
 `src/rigConfig.m` holds the hardware identity and wiring. The classes find the NI board by
 **serial number** (`2A4ABE9`, currently `Dev1`) with `findNIDevice`, so adding a second board
-cannot redirect acquisition or outputs to it. The MultiClamp is on AI0 (primary output,
-membrane current) and AO0 (external command, 20 mV/V; this Commander setting is not readable
+cannot redirect acquisition or outputs to it. The MultiClamp is on AI0 (primary output),
+AI1 (secondary output) and AO0 (external command, 20 mV/V; this Commander setting is not readable
 through the SDK, so it lives in `rigConfig`).
 
 ## Cell parameters

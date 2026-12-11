@@ -1,4 +1,4 @@
-classdef MultiClamp700B < handle
+﻿classdef MultiClamp700B < handle
     %MULTICLAMP700B Control and read a MultiClamp 700B through MultiClamp Commander.
     %
     %   Requires MultiClamp 700B Commander to be running. Talks to it through
@@ -250,32 +250,53 @@ classdef MultiClamp700B < handle
             r = obj.FeedbackOhms(idx + 1);
         end
 
-        function [unitsPerVolt, units, key] = primaryScale(obj)
-            %PRIMARYSCALE Conversion of the primary output voltage to physical units.
-            %   Verified on the rig (model cell, 2026-12-11):
-            %     VC Im, IC Icmd : Rf x gain V/A  -> reported in pA
-            %     VC Vm, IC Vm   : 10 x gain V/V  -> reported in mV
-            %   In IC the "Im" output does not follow injected holding current
-            %   (meter shows it, the output does not), so it is left unscaled.
-            %   Other signals return 1 V/V, "V".
-            %   key identifies the state; it changes whenever the scale does.
+        function sc = outputScale(obj, which)
+            %OUTPUTSCALE Conversion of the "Primary" or "Secondary" output voltage to units.
+            %   sc.scale (units per volt at the AI), sc.units, sc.signal.
+            %   Verified on the rig against injected steps (model cell, 2026-12-11),
+            %   all multiplied by the output's gain:
+            %     Primary   VC Im              Rf V/A   -> pA
+            %     Secondary VC Im, IC Im       Rf V/A   -> pA
+            %     Vm (either output, VC/IC)    10 V/V   -> mV
+            %     Secondary Vp (VC/IC)         1 V/V    -> mV
+            %   In IC the primary current signals ("Im", "Icmd") did not reliably
+            %   follow injected holding current, so they and any signal not listed
+            %   are left unscaled (1, "V"). Record IC current on the secondary.
+            arguments
+                obj
+                which (1,1) string {mustBeMember(which, ["Primary", "Secondary"])}
+            end
             mode = obj.getMode();
-            sig = obj.getPrimarySignal();
-            g = obj.get("PrimarySignalGain");
-            if mode == "VC" && sig == "Im" || mode ~= "VC" && sig == "Icmd"
-                sig = "current";
+            if which == "Primary", sig = obj.getPrimarySignal(); else, sig = obj.getSecondarySignal(); end
+            g = obj.get(which + "SignalGain");
+            isCurrent = sig == "Im" && (mode == "VC" || which == "Secondary");
+            if isCurrent
+                rf = obj.getFeedbackResistor(ifelse(mode == "VC", "VC", "IC"));
+                s = 1e12 / (rf * g); u = "pA";
+            elseif sig == "Vm"
+                s = 1e3 / (10 * g); u = "mV";
+            elseif sig == "Vp" && which == "Secondary"
+                s = 1e3 / g; u = "mV";
+            else
+                s = 1; u = "V";
             end
-            switch sig
-                case "current"
-                    rf = obj.getFeedbackResistor(ifelse(mode == "VC", "VC", "IC"));
-                    unitsPerVolt = 1e12 / (rf * g); units = "pA";
-                case "Vm"
-                    unitsPerVolt = 1e3 / (10 * g); units = "mV";
-                otherwise
-                    rf = NaN; unitsPerVolt = 1; units = "V";
-            end
-            if ~exist("rf", "var"), rf = NaN; end
-            key = sprintf("%s|%s|%g|%g", mode, obj.getPrimarySignal(), g, rf);
+            sc = struct("scale", s, "units", u, "signal", sig);
+        end
+
+        function [sc, key] = outputScales(obj)
+            %OUTPUTSCALES Both outputs' scales, plus a key that changes whenever either does.
+            sc.primary = obj.outputScale("Primary");
+            sc.secondary = obj.outputScale("Secondary");
+            key = sprintf("%s|P:%s %g %s|S:%s %g %s", obj.getMode(), ...
+                sc.primary.signal, sc.primary.scale, sc.primary.units, ...
+                sc.secondary.signal, sc.secondary.scale, sc.secondary.units);
+        end
+
+        function [unitsPerVolt, units, key] = primaryScale(obj)
+            %PRIMARYSCALE Primary output scale (kept for existing callers; see outputScale).
+            sc = obj.outputScale("Primary");
+            unitsPerVolt = sc.scale; units = sc.units;
+            key = sprintf("%s|%s|%g", obj.getMode(), sc.signal, sc.scale);
         end
 
         function v = getMeter(obj, k)

@@ -9,8 +9,10 @@ c = rigConfig();
 dev = findNIDevice(c.niSerial);
 mc = MultiClamp700B();
 o = daq("ni"); addoutput(o, dev, c.aoCommand, "Voltage"); write(o, 0);
-a = daq("ni"); a.Rate = 10000; addinput(a, dev, c.aiCurrent, "Voltage");
-ai = @() mean(read(a, 2000, "OutputFormat", "Matrix"));   % 0.2 s mean of AI0, volts
+a = daq("ni"); a.Rate = 10000; addinput(a, dev, [c.aiCurrent c.aiSecondary], "Voltage");
+col = @(x, k) x(k);
+ai = @() col(mean(read(a, 2000, "OutputFormat", "Matrix")), 1);    % 0.2 s mean, primary (AI0), volts
+ai2 = @() col(mean(read(a, 2000, "OutputFormat", "Matrix")), 2);   % secondary (AI1)
 
 startMode = mc.getMode();
 mc.setMode("VC");
@@ -35,8 +37,8 @@ for n = ["HoldingEnable","TestSignalEnable","SlowCompTauX20Enable","WholeCellCom
 end
 mc.restore(s0);
 
-%% 2. functional checks in VC on AI0
-mc.setPrimarySignal("Im");
+%% 2. functional checks in VC on AI0 (known starting point, not whatever was left)
+mc.setPrimarySignal("Im"); mc.set("PrimarySignalGain", 1);
 base = ai();
 mc.set("Holding", -0.020); mc.set("HoldingEnable", true); pause(0.5);
 dI = (ai() - base) / mc.getFeedbackResistor("VC");
@@ -77,18 +79,18 @@ mc.set("Holding", 50e-12); mc.set("HoldingEnable", true); pause(1);
 dVm = (ai() - v0) / 10;
 report = add(report, "IC +50 pA -> Vm step", sprintf("%.1f mV (expect ~ +25 mV for 510 MOhm)", dVm*1e3), ...
     dVm > 20e-3 && dVm < 30e-3);
-% IC current: the Icmd output carries the injected current (the IC "Im" output does not)
-mc.setPrimarySignal("Icmd");
+% IC current: read on the secondary output (primary Im/Icmd do not reliably follow it)
+mc.setSecondarySignal("Im"); mc.set("SecondarySignalGain", 1);
 mc.set("HoldingEnable", false); pause(1);
-iOff = ai();
+iOff = ai2();
 mc.set("HoldingEnable", true); pause(1);
-iOn = ai();
+iOn = ai2();
 mc.set("HoldingEnable", false);
 icScale = (iOn - iOff) / 50e-12;
 rfIC = mc.getFeedbackResistor("IC");
-[s, u] = mc.primaryScale();
-report = add(report, "IC primary = Icmd, scale", sprintf("%.3g V/A (Rf IC %.3g Ohm; primaryScale %g %s/V)", icScale, rfIC, s, u), ...
-    abs(icScale / rfIC - 1) < 0.1 && u == "pA" && abs(s - 1e12 / rfIC) < 1e-6);
+sc = mc.outputScale("Secondary");
+report = add(report, "IC secondary = Im, scale", sprintf("%.3g V/A (Rf IC %.3g Ohm; outputScale %g %s/V)", icScale, rfIC, sc.scale, sc.units), ...
+    abs(icScale / rfIC - 1) < 0.1 && sc.units == "pA" && abs(sc.scale - 1e12 / rfIC) < 1e-6);
 pause(0.5);
 mc.run("AutoBridgeBal"); pause(1);
 report = add(report, "AutoBridgeBal", sprintf("%.2f MOhm (model cell Rs ~10)", mc.get("BridgeBalResist")/1e6), true);
