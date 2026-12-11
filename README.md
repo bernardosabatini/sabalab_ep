@@ -61,14 +61,40 @@ ev = readEPEvents("...\ep_20261210_101500_events.jsonl");
 `MultiClamp700B` wraps Molecular Devices' `AxMultiClampMsg.dll` through a small .NET bridge
 (`src/dotnet/MultiClampMsg.cs`). The bridge is compiled on first use with the C# compiler built into
 Windows, so MATLAB needs no C compiler. MultiClamp 700B Commander must be running.
-Reading state is tested on channel 1 of amplifier 00106611; setting values is not yet tested.
 `MultiClamp700B.listAmplifiers()` shows what Commander can see.
 
+Every SDK setting is reachable by name, in SI units (V, A, Ω, F, s, Hz; Rs correction and
+prediction in %). `mc.list()` shows them all with units and current values.
+
 ```matlab
-mc = MultiClamp700B(Channel=1);
-mc.setMode("VC"); mc.setHolding(-0.070); mc.setHoldingEnable(true);
-acq.Amplifier = mc;               % state saved in each file's .json
+mc = MultiClamp700B();                         % amplifier/channel from rigConfig
+mc.setMode("VC");
+mc.set("Holding", -0.070); mc.set("HoldingEnable", true);
+mc.run("AutoPipetteOffset"); mc.run("AutoFastComp"); mc.run("AutoWholeCellComp");
+mc.set("RsCompCorrection", 70); mc.set("RsCompPrediction", 70); mc.set("RsCompEnable", true);
+mc.setPrimarySignal("Im"); mc.set("PrimarySignalGain", 2); mc.set("PrimarySignalLPF", 2000);
+s = mc.getAll();  ...  mc.restore(s);         % snapshot and put back (per mode)
+
+acq.Amplifier = mc;    % AI0 scaled automatically; settings saved in each file's .json
 ```
+
+Recording with `acq.Amplifier = mc` scales AI0 from the amplifier's live state. Im in VC
+and Icmd in IC are saved in pA, and Vm in mV. The amplifier is polled every second. When
+mode, output signal, gain or feedback resistor changes, an `amplifier` event is logged and
+a new file starts, so each file has one scale. A change made in Commander can mis-scale up
+to one poll interval before the new file.
+
+Verified on the model cell (`tests/testMultiClampControl`, 48 checks, settings restored
+afterwards): every setting writes and reads back, and holding, signal selection and gain
+have the expected effect on AI0. Scales: VC Im and IC Icmd = Rf × gain V/A; Vm = 10 × gain
+V/V. SDK quirks found on the rig:
+
+- `TestSignalFrequency`: the SDK setter takes a *period* in seconds while the getter returns
+  Hz. `set()` converts, so always pass Hz.
+- `SecondarySignalLPF` accepts only 10 kHz or 100 kHz (bypass).
+- In IC, the primary "Im" output does not reflect injected holding current. Use "Icmd".
+- The auto functions can take more than 3 s, so `run("Auto...")` allows 15 s.
+- Commander reports channel 2 as not open. Only channel 1 is in use.
 
 ## Rig configuration
 
@@ -95,4 +121,7 @@ Current scaling comes from the amplifier (feedback resistor x gain). On the mode
 cd tests
 testAcquisitionHardware   % 3 AI + 3 DI, 4 s, mid-run rollover; checks no scans lost
 testStimulatorHardware    % 0 V launches during recording; drives nothing
+% MODEL CELL ONLY (they change amplifier settings and put them back):
+testMultiClampControl     % every setting, holding/signal/gain effects, auto functions, IC
+testAmplifierScaling      % gain change mid-recording -> new file with new scale
 ```

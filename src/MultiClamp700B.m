@@ -3,25 +3,93 @@ classdef MultiClamp700B < handle
     %
     %   Requires MultiClamp 700B Commander to be running. Talks to it through
     %   Molecular Devices' AxMultiClampMsg.dll via a small .NET bridge
-    %   (src/dotnet/MultiClampMsg.cs), which is compiled with the C# compiler
-    %   that ships with Windows the first time it is needed. No MATLAB C
-    %   compiler is required.
+    %   (src/dotnet/MultiClampMsg.cs), compiled on first use with the C#
+    %   compiler that ships with Windows. No MATLAB C compiler is required.
     %
-    %   mc = MultiClamp700B();                 % channel 1 of the first 700B found
-    %   mc = MultiClamp700B(Channel=2);
-    %   mc.setMode("VC");  mc.setHolding(-0.070);  mc.setHoldingEnable(true);
-    %   s = mc.getState();                     % struct, stored by EPAcquisition
-    %   acq.Amplifier = mc;
+    %   mc = MultiClamp700B();                       % rig amplifier from rigConfig
+    %   mc.setMode("VC");
+    %   mc.set("Holding", -0.070); mc.set("HoldingEnable", true);
+    %   mc.run("AutoFastComp");
+    %   mc.setPrimarySignal("Im");  mc.set("PrimarySignalLPF", 2000);
+    %   s = mc.getAll();  ...  mc.restore(s);        % snapshot and put back
+    %   mc.list()                                    % every setting with units
     %
-    %   Units follow the SDK: holding is volts in VC and amps in IC.
+    %   Settings use SI units as the SDK does: volts, amps, ohms, farads,
+    %   seconds, hertz; RsCompCorrection/Prediction in percent. Holding,
+    %   TestSignalAmplitude and PulseAmplitude are volts in VC, amps in IC.
+    %   Commander keeps separate values per mode; get/set act on the current mode.
 
     properties (Constant)
         Modes = ["VC", "IC", "I=0"]           % MCCMSG_MODE_VCLAMP=0, ICLAMP=1, ICLAMPZERO=2
+
+        % name, type, units, mode it belongs to ("" = all modes)
+        Settings = cell2table({ ...
+            "Holding",                   "double", "V|A",   ""
+            "HoldingEnable",             "bool",   "",      ""
+            "ModeSwitchEnable",          "bool",   "",      ""
+            "TestSignalEnable",          "bool",   "",      ""
+            "TestSignalAmplitude",       "double", "V|A",   ""
+            "TestSignalFrequency",       "double", "Hz",    ""
+            "PipetteOffset",             "double", "V",     ""
+            "SlowCurrentInjEnable",      "bool",   "",      "IC"
+            "SlowCurrentInjLevel",       "double", "V",     "IC"
+            "SlowCurrentInjSettlingTime","double", "s",     "IC"
+            "FastCompCap",               "double", "F",     "VC"
+            "FastCompTau",               "double", "s",     "VC"
+            "SlowCompCap",               "double", "F",     "VC"
+            "SlowCompTau",               "double", "s",     "VC"
+            "SlowCompTauX20Enable",      "bool",   "",      "VC"
+            "NeutralizationEnable",      "bool",   "",      "IC"
+            "NeutralizationCap",         "double", "F",     "IC"
+            "WholeCellCompEnable",       "bool",   "",      "VC"
+            "WholeCellCompCap",          "double", "F",     "VC"
+            "WholeCellCompResist",       "double", "Ohm",   "VC"
+            "RsCompEnable",              "bool",   "",      "VC"
+            "RsCompBandwidth",           "double", "Hz",    "VC"
+            "RsCompCorrection",          "double", "%",     "VC"
+            "RsCompPrediction",          "double", "%",     "VC"
+            "OscKillerEnable",           "bool",   "",      ""
+            "PrimarySignal",             "uint",   "",      ""
+            "PrimarySignalGain",         "double", "",      ""
+            "PrimarySignalLPF",          "double", "Hz",    ""
+            "PrimarySignalHPF",          "double", "Hz",    ""
+            "ScopeSignalLPF",            "double", "Hz",    ""
+            "SecondarySignal",           "uint",   "",      ""
+            "SecondarySignalGain",       "double", "",      ""
+            "SecondarySignalLPF",        "double", "Hz",    ""      % 700B: 10 kHz or 100 kHz (bypass) only
+            "OutputZeroEnable",          "bool",   "",      ""
+            "OutputZeroAmplitude",       "double", "V",     ""
+            "LeakSubEnable",             "bool",   "",      "VC"
+            "LeakSubResist",             "double", "Ohm",   "VC"
+            "BridgeBalEnable",           "bool",   "",      "IC"
+            "BridgeBalResist",           "double", "Ohm",   "IC"
+            "PulseAmplitude",            "double", "V|A",   ""
+            "PulseDuration",             "double", "s",     ""
+            "ZapDuration",               "double", "s",     ""
+            "BuzzDuration",              "double", "s",     ""
+            "MeterResistEnable",         "bool",   "",      ""
+            "MeterIrmsEnable",           "bool",   "",      ""
+            }, VariableNames=["name", "type", "units", "mode"])
+
+        % Actions callable with run(); Reset restores Commander defaults.
+        Actions = ["AutoPipetteOffset", "AutoFastComp", "AutoSlowComp", "AutoWholeCellComp", ...
+            "AutoOutputZero", "AutoLeakSub", "AutoBridgeBal", "ClearPlus", "ClearMinus", ...
+            "Pulse", "Zap", "Buzz", "Reset", "ToggleAlwaysOnTop", "ToggleResize"]
+
+        % Output signal ids from AxMultiClampMsg.h, by mode.
+        PrimaryVC   = dictionary(["Im","Vm","Vp","100xVm","ExtCmd","Aux1","Aux2"], uint32(0:6))
+        PrimaryIC   = dictionary(["Vm","Im","Icmd","100xVm","ExtCmd","Aux1","Aux2"], uint32(7:13))
+        SecondaryVC = dictionary(["Im","Vm","Vp","100xVm","ExtCmd","Aux1","Aux2"], uint32(0:6))
+        SecondaryIC = dictionary(["Vm","Im","Icmd","Vp","100xVm","ExtCmd","Aux1","Aux2"], uint32(7:14))
+
+        % Feedback resistor selector -> ohms (700B). VC index 1 = 500 MOhm verified on the rig.
+        FeedbackOhms = [50e6 500e6 5e9]
     end
 
     properties (SetAccess = private)
         SerialNumber (1,1) string = ""
         Channel (1,1) double = 1
+        TimeoutMs (1,1) double = 3000
     end
 
     properties (Access = private)
@@ -31,8 +99,8 @@ classdef MultiClamp700B < handle
     methods
         function obj = MultiClamp700B(opts)
             arguments
-                opts.Channel (1,1) double {mustBeMember(opts.Channel, [1 2])} = 1
-                opts.SerialNumber (1,1) string = ""     % "" = first 700B found
+                opts.Channel (1,1) double {mustBeMember(opts.Channel, [1 2])} = rigConfig().ampChannel
+                opts.SerialNumber (1,1) string = rigConfig().ampSerial   % "" = first 700B found
                 opts.SdkFolder (1,1) string = MultiClamp700B.defaultSdkFolder()
                 opts.TimeoutMs (1,1) double = 3000
             end
@@ -42,33 +110,134 @@ classdef MultiClamp700B < handle
                 error("MultiClamp700B:sdk", ...
                     "%s not found. Install MultiClamp 700B Commander or pass SdkFolder=.", dll);
             end
+            obj.TimeoutMs = opts.TimeoutMs;
             obj.Net = obj.net(@() Sabalab.MultiClampMsg(char(dll), uint32(opts.TimeoutMs)));
             obj.net(@() obj.Net.Select(uint32(opts.Channel), char(opts.SerialNumber)));
             obj.SerialNumber = string(obj.Net.Serial);
             obj.Channel = double(obj.Net.Channel);
         end
 
+        %% generic access
+        function v = get(obj, name)
+            %GET Read a setting by name (see list()).
+            row = obj.setting(name);
+            switch row.type
+                case "double", v = obj.net(@() obj.Net.GetDouble(char(row.name)));
+                case "bool",   v = logical(obj.net(@() obj.Net.GetBool(char(row.name))));
+                case "uint",   v = double(obj.net(@() obj.Net.GetUInt(char(row.name))));
+            end
+        end
+
+        function set(obj, name, value)
+            %SET Write a setting by name. Values in SI units (see list()).
+            row = obj.setting(name);
+            if row.name == "TestSignalFrequency"
+                % SDK quirk (verified on the rig): MCCMSG_SetTestSignalFrequency takes the
+                % PERIOD in seconds while the getter returns hertz. Callers always use hertz.
+                value = 1 / value;
+            end
+            switch row.type
+                case "double", obj.net(@() obj.Net.SetDouble(char(row.name), double(value)));
+                case "bool",   obj.net(@() obj.Net.SetBool(char(row.name), logical(value)));
+                case "uint",   obj.net(@() obj.Net.SetUInt(char(row.name), uint32(value)));
+            end
+        end
+
+        function run(obj, action)
+            %RUN Trigger an action, e.g. "AutoFastComp", "AutoPipetteOffset", "Zap".
+            action = string(action);
+            if ~any(obj.Actions == action)
+                error("MultiClamp700B:action", "Unknown action %s. Valid: %s", action, strjoin(obj.Actions, ", "));
+            end
+            if startsWith(action, "Auto")
+                % auto functions measure and iterate; they can outlast the normal timeout
+                obj.net(@() obj.Net.SetUInt('TimeOut', uint32(15000)));
+                c = onCleanup(@() obj.net(@() obj.Net.SetUInt('TimeOut', uint32(obj.TimeoutMs))));
+            end
+            obj.net(@() obj.Net.Run(char(action)));
+        end
+
+        function quickSelect(obj, button)
+            %QUICKSELECT Press Commander quick-select button 1, 2 or 3.
+            obj.net(@() obj.Net.QuickSelectButton(uint32(button - 1)));
+        end
+
+        function s = getAll(obj)
+            %GETALL Snapshot of every setting that applies in the current mode.
+            s = struct();
+            s.mode = obj.getMode();
+            for k = 1:height(obj.Settings)
+                r = obj.Settings(k, :);
+                if r.mode ~= "" && r.mode ~= s.mode, continue; end
+                try
+                    s.(r.name) = obj.get(r.name);
+                catch
+                    % not available on this hardware/mode
+                end
+            end
+        end
+
+        function restore(obj, s)
+            %RESTORE Put back a getAll() snapshot (switches to its mode first).
+            %   Only settings that differ are written; enables are written last so
+            %   compensation values are in place before they are switched on.
+            if obj.getMode() ~= s.mode, obj.setMode(s.mode); end
+            names = string(fieldnames(s))';
+            names(names == "mode") = [];
+            isEnable = endsWith(names, "Enable");
+            for n = [names(~isEnable) names(isEnable)]
+                try
+                    if ~isequal(obj.get(n), s.(n)), obj.set(n, s.(n)); end
+                catch e
+                    warning("MultiClamp700B:restore", "Could not restore %s: %s", n, e.message);
+                end
+            end
+        end
+
+        function t = list(obj)
+            %LIST Table of every setting, its units and current value (current mode).
+            t = obj.Settings;
+            mode = obj.getMode();
+            t.value = strings(height(t), 1);
+            for k = 1:height(t)
+                if t.mode(k) ~= "" && t.mode(k) ~= mode, t.value(k) = "(" + t.mode(k) + " only)"; continue; end
+                try
+                    t.value(k) = string(obj.get(t.name(k)));
+                catch e
+                    t.value(k) = "n/a";
+                end
+            end
+            u = t.units;
+            u(u == "V|A") = ifelse(mode == "VC", "V", "A");
+            t.units = u;
+        end
+
+        %% mode and signals
         function setMode(obj, mode)
             k = find(obj.Modes == upper(string(mode)), 1);
             if isempty(k), error("MultiClamp700B:mode", "Mode must be VC, IC or I=0."); end
-            obj.net(@() obj.Net.SetMode(uint32(k - 1)));
+            obj.net(@() obj.Net.SetUInt('Mode', uint32(k - 1)));
         end
 
         function m = getMode(obj)
-            m = obj.Modes(double(obj.net(@() obj.Net.GetMode())) + 1);
+            m = obj.Modes(double(obj.net(@() obj.Net.GetUInt('Mode'))) + 1);
         end
 
-        function setHolding(obj, value),       obj.net(@() obj.Net.SetHolding(double(value))); end
-        function v = getHolding(obj),          v = obj.net(@() obj.Net.GetHolding()); end
-        function setHoldingEnable(obj, tf),    obj.net(@() obj.Net.SetHoldingEnable(logical(tf))); end
-        function tf = getHoldingEnable(obj),   tf = logical(obj.net(@() obj.Net.GetHoldingEnable())); end
-        function setPrimaryGain(obj, g),       obj.net(@() obj.Net.SetPrimarySignalGain(double(g))); end
-        function g = getPrimaryGain(obj),      g = obj.net(@() obj.Net.GetPrimarySignalGain()); end
-        function setPrimaryLPF(obj, hz),       obj.net(@() obj.Net.SetPrimarySignalLPF(double(hz))); end
-        function hz = getPrimaryLPF(obj),      hz = obj.net(@() obj.Net.GetPrimarySignalLPF()); end
-        function s = getPrimarySignal(obj),    s = double(obj.net(@() obj.Net.GetPrimarySignal())); end
-        function s = getSecondarySignal(obj),  s = double(obj.net(@() obj.Net.GetSecondarySignal())); end
-        function g = getSecondaryGain(obj),    g = obj.net(@() obj.Net.GetSecondarySignalGain()); end
+        function setPrimarySignal(obj, name)
+            %SETPRIMARYSIGNAL "Im", "Vm", "Vp", "100xVm", "Icmd", "ExtCmd", "Aux1", "Aux2" (per mode).
+            d = obj.signalMap("Primary");
+            obj.set("PrimarySignal", d(string(name)));
+        end
+        function name = getPrimarySignal(obj)
+            name = obj.signalName("Primary", obj.get("PrimarySignal"));
+        end
+        function setSecondarySignal(obj, name)
+            d = obj.signalMap("Secondary");
+            obj.set("SecondarySignal", d(string(name)));
+        end
+        function name = getSecondarySignal(obj)
+            name = obj.signalName("Secondary", obj.get("SecondarySignal"));
+        end
 
         function r = getFeedbackResistor(obj, mode)
             %GETFEEDBACKRESISTOR Feedback resistor in ohms for "VC" or "IC" (default: current mode).
@@ -76,29 +245,65 @@ classdef MultiClamp700B < handle
                 obj
                 mode (1,1) string = obj.getMode()
             end
-            r = double(obj.net(@() obj.Net.GetFeedbackResistor(mode == "VC")));
+            idx = double(obj.net(@() obj.Net.GetFeedbackResistor(mode == "VC")));
+            if idx >= numel(obj.FeedbackOhms), error("MultiClamp700B:rf", "Unknown feedback resistor index %d.", idx); end
+            r = obj.FeedbackOhms(idx + 1);
         end
-        function v = getMeter(obj, k),         v = obj.net(@() obj.Net.GetMeterValue(uint32(k - 1))); end
 
-        function autoPipetteOffset(obj),       obj.net(@() obj.Net.AutoPipetteOffset()); end
-        function autoFastComp(obj),            obj.net(@() obj.Net.AutoFastComp()); end
-        function autoSlowComp(obj),            obj.net(@() obj.Net.AutoSlowComp()); end
+        function [unitsPerVolt, units, key] = primaryScale(obj)
+            %PRIMARYSCALE Conversion of the primary output voltage to physical units.
+            %   Verified on the rig (model cell, 2026-12-11):
+            %     VC Im, IC Icmd : Rf x gain V/A  -> reported in pA
+            %     VC Vm, IC Vm   : 10 x gain V/V  -> reported in mV
+            %   In IC the "Im" output does not follow injected holding current
+            %   (meter shows it, the output does not), so it is left unscaled.
+            %   Other signals return 1 V/V, "V".
+            %   key identifies the state; it changes whenever the scale does.
+            mode = obj.getMode();
+            sig = obj.getPrimarySignal();
+            g = obj.get("PrimarySignalGain");
+            if mode == "VC" && sig == "Im" || mode ~= "VC" && sig == "Icmd"
+                sig = "current";
+            end
+            switch sig
+                case "current"
+                    rf = obj.getFeedbackResistor(ifelse(mode == "VC", "VC", "IC"));
+                    unitsPerVolt = 1e12 / (rf * g); units = "pA";
+                case "Vm"
+                    unitsPerVolt = 1e3 / (10 * g); units = "mV";
+                otherwise
+                    rf = NaN; unitsPerVolt = 1; units = "V";
+            end
+            if ~exist("rf", "var"), rf = NaN; end
+            key = sprintf("%s|%s|%g|%g", mode, obj.getPrimarySignal(), g, rf);
+        end
+
+        function v = getMeter(obj, k)
+            %GETMETER Commander meter k (1-4) in SI units.
+            v = obj.net(@() obj.Net.GetMeterValue(uint32(k - 1)));
+        end
+
+        %% convenience wrappers kept for readability
+        function setHolding(obj, v),        obj.set("Holding", v); end
+        function v = getHolding(obj),       v = obj.get("Holding"); end
+        function setHoldingEnable(obj, tf), obj.set("HoldingEnable", tf); end
+        function tf = getHoldingEnable(obj),tf = obj.get("HoldingEnable"); end
+        function setPrimaryGain(obj, g),    obj.set("PrimarySignalGain", g); end
+        function g = getPrimaryGain(obj),   g = obj.get("PrimarySignalGain"); end
+        function setPrimaryLPF(obj, hz),    obj.set("PrimarySignalLPF", hz); end
+        function hz = getPrimaryLPF(obj),   hz = obj.get("PrimarySignalLPF"); end
+        function g = getSecondaryGain(obj), g = obj.get("SecondarySignalGain"); end
 
         function s = getState(obj)
-            %GETSTATE Snapshot of the settings that matter for interpreting data.
+            %GETSTATE Settings snapshot stored with each data file.
+            s = obj.getAll();
             s.model = "MultiClamp 700B";
             s.serial = obj.SerialNumber;
             s.channel = obj.Channel;
             s.time = string(datetime("now", "Format", "yyyy-MM-dd HH:mm:ss.SSS"));
-            s.mode = obj.getMode();
-            s.holding = obj.getHolding();
-            if s.mode == "VC", s.holdingUnits = "V"; else, s.holdingUnits = "A"; end
-            s.holdingEnabled = obj.getHoldingEnable();
-            s.primarySignal = obj.getPrimarySignal();
-            s.primaryGain = obj.getPrimaryGain();
-            s.primaryLPF_Hz = obj.getPrimaryLPF();
-            s.secondarySignal = obj.getSecondarySignal();
-            s.secondaryGain = obj.getSecondaryGain();
+            s.primarySignalName = obj.getPrimarySignal();
+            s.secondarySignalName = obj.getSecondarySignal();
+            try, s.feedbackOhms = obj.getFeedbackResistor(); catch, end
         end
 
         function delete(obj)
@@ -114,7 +319,7 @@ classdef MultiClamp700B < handle
         end
 
         function list = listAmplifiers(sdkFolder)
-            %LISTAMPLIFIERS Table of every amplifier channel Commander can see.
+            %LISTAMPLIFIERS Table of every amplifier Commander can see.
             arguments
                 sdkFolder (1,1) string = MultiClamp700B.defaultSdkFolder()
             end
@@ -149,6 +354,26 @@ classdef MultiClamp700B < handle
     end
 
     methods (Access = private)
+        function row = setting(obj, name)
+            row = obj.Settings(obj.Settings.name == string(name), :);
+            if isempty(row)
+                error("MultiClamp700B:setting", "Unknown setting %s. See mc.list().", name);
+            end
+        end
+
+        function d = signalMap(obj, which)
+            if obj.getMode() == "VC", d = obj.(which + "VC"); else, d = obj.(which + "IC"); end
+        end
+
+        function name = signalName(obj, which, id)
+            for mode = ["VC", "IC"]
+                d = obj.(which + mode);
+                k = find(values(d) == id, 1);
+                if ~isempty(k), n = keys(d); name = n(k); return; end
+            end
+            name = "id" + id;
+        end
+
         function varargout = net(~, f)
             % Run a bridge call and turn .NET exceptions into readable MATLAB errors.
             try
@@ -163,4 +388,8 @@ classdef MultiClamp700B < handle
             end
         end
     end
+end
+
+function v = ifelse(c, a, b)
+    if c, v = a; else, v = b; end
 end

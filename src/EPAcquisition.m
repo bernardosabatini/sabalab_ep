@@ -43,8 +43,15 @@ classdef EPAcquisition < handle
         DataAvailableFcn = []
 
         % Optional object with a getState() method (e.g. MultiClamp700B);
-        % its state is stored in each file's metadata.
+        % its state is stored in each file's metadata. If it also has
+        % primaryScale(), the AI channel AmplifierAI is scaled automatically
+        % (pA for Im, mV for Vm), and the amplifier is polled every
+        % AmplifierPollSeconds: when mode, signal, gain or feedback resistor
+        % changes, an "amplifier" event is logged and a new file is started,
+        % so every file has a single scale.
         Amplifier = []
+        AmplifierAI (1,1) double = rigConfig().aiCurrent
+        AmplifierPollSeconds (1,1) double = 1
 
         Verbose (1,1) logical = true
     end
@@ -69,6 +76,11 @@ classdef EPAcquisition < handle
         RolloverNote = ""
         HookErrorCount = 0
         LastBlockTic = []
+        AmpKey = ""
+        AmpScale = NaN
+        AmpUnits = ""
+        LastPollTic = []
+        AmpPollFailed = false
     end
 
     methods
@@ -95,6 +107,8 @@ classdef EPAcquisition < handle
             obj.SessionName = obj.BaseName + "_" + string(obj.SessionStart, "yyyyMMdd_HHmmss");
 
             obj.EventFid = fopen(fullfile(obj.SaveDir, obj.SessionName + "_events.jsonl"), "a");
+            obj.AmpKey = ""; obj.AmpPollFailed = false;
+            obj.pollAmplifier();
             obj.openFile("");
             obj.writeEvent(0, "start", "", struct("rate", obj.Rate));
 
@@ -218,6 +232,12 @@ classdef EPAcquisition < handle
             first = obj.ScansAcquired;
             fwrite(obj.Fid, single(x)', "single");
             obj.ScansAcquired = first + size(x, 1);
+            if ~isempty(obj.LastPollTic) && toc(obj.LastPollTic) >= obj.AmplifierPollSeconds
+                if obj.pollAmplifier()
+                    obj.RolloverNote = "amplifier changed: " + obj.AmpKey;
+                    obj.RolloverPending = true;
+                end
+            end
             if obj.RolloverPending, obj.rollover(); end
             if ~isempty(obj.DataAvailableFcn)
                 try
@@ -227,6 +247,31 @@ classdef EPAcquisition < handle
                     if obj.HookErrorCount <= 3
                         warning("EPAcquisition:hook", "DataAvailableFcn error (saving continues): %s", e.message);
                     end
+                end
+            end
+        end
+
+        function changed = pollAmplifier(obj)
+            %POLLAMPLIFIER Refresh the amplifier channel's scale; true if it changed.
+            changed = false;
+            if isempty(obj.Amplifier) || ~ismethod(obj.Amplifier, "primaryScale"), return; end
+            obj.LastPollTic = tic;
+            try
+                [s, u, key] = obj.Amplifier.primaryScale();
+            catch e
+                if ~obj.AmpPollFailed
+                    warning("EPAcquisition:amp", "Amplifier poll failed (recording continues): %s", e.message);
+                    obj.AmpPollFailed = true;
+                end
+                return
+            end
+            obj.AmpPollFailed = false;
+            if key ~= obj.AmpKey
+                changed = obj.AmpKey ~= "";      % first poll is not a change
+                obj.AmpKey = key; obj.AmpScale = s; obj.AmpUnits = u;
+                if changed
+                    obj.writeEvent(obj.ScansAcquired, "amplifier", key, ...
+                        struct("scale", s, "units", u));
                 end
             end
         end
@@ -304,12 +349,17 @@ classdef EPAcquisition < handle
             nAI = numel(obj.AIChannels);
             c = struct("name", {}, "type", {}, "source", {}, "scale", {}, "units", {}, "range", {});
             for k = 1:nAI
+                scale = pick(obj.AIScale, k, 1);
+                units = pick(obj.AIUnits, k, "V");
+                if obj.AIChannels(k) == obj.AmplifierAI && ~isnan(obj.AmpScale)
+                    scale = obj.AmpScale; units = obj.AmpUnits;   % from the amplifier's live state
+                end
                 c(end+1) = struct( ...
                     "name", pick(obj.AINames, k, "ai" + obj.AIChannels(k)), ...
                     "type", "analog", ...
                     "source", obj.Device + "/ai" + obj.AIChannels(k), ...
-                    "scale", pick(obj.AIScale, k, 1), ...
-                    "units", pick(obj.AIUnits, k, "V"), ...
+                    "scale", scale, ...
+                    "units", units, ...
                     "range", obj.AIRange); %#ok<AGROW>
             end
             chans = obj.Daq.Channels;

@@ -31,9 +31,9 @@ dev = findNIDevice(c.niSerial);
 mc = opts.Amplifier;
 if isempty(mc), mc = MultiClamp700B(Channel=c.ampChannel, SerialNumber=c.ampSerial); end
 if mc.getMode() ~= "VC", error("measureCell:mode", "Amplifier must be in voltage clamp."); end
-if mc.getPrimarySignal() ~= 0, error("measureCell:signal", "Primary output must be membrane current."); end
+if mc.getPrimarySignal() ~= "Im", error("measureCell:signal", "Primary output must be membrane current."); end
 scale = opts.CurrentScale;
-if isnan(scale), scale = vcFeedbackOhms(mc.getFeedbackResistor("VC")) * mc.getPrimaryGain(); end
+if isnan(scale), scale = mc.getFeedbackResistor("VC") * mc.getPrimaryGain(); end
 sens = opts.CmdSensitivity;
 if isnan(sens), sens = c.vcCmdSensitivity; end
 
@@ -97,12 +97,4 @@ if opts.Plot
     xlabel("ms"); ylabel("pA");
     title(sprintf("Rs %.1f MΩ, Rm %.0f MΩ, Cm %.1f pF", r.Rs_MOhm, r.Rm_MOhm, r.Cm_pF));
 end
-end
-
-function ohms = vcFeedbackOhms(idx)
-% 700B VC feedback resistor selector as returned by MCCMSG_GetFeedbackResistorVC*.
-% Index 1 = 500 MOhm verified on the rig (0.5 V/nA measured against Commander's meter).
-table = [50e6 500e6 5e9];
-if idx < 0 || idx >= numel(table), error("measureCell:rf", "Unknown feedback resistor index %d.", idx); end
-ohms = table(idx + 1);
 end
