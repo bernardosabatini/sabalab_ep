@@ -25,10 +25,13 @@ classdef EPAcquisition < handle
     %     - changes made through this program (MultiClamp700B.set/run/...,
     %       MultiClampPanel) are caught the moment they are made (source
     %       "interface");
-    %     - changes made in MultiClamp Commander are found by polling: signal,
-    %       gain, filters, mode and feedback resistor every block
-    %       (AmplifierPollSeconds), everything else every
-    %       AmplifierFullPollSeconds (source "commander").
+    %     - changes made in MultiClamp Commander are found through Commander's
+    %       telegraphs, checked every block (AmplifierPollSeconds) for every
+    %       channel: mode, signals, gains, low-pass and whole-cell changes.
+    %       Settings Commander does not telegraph (high-pass, holding, other
+    %       compensation) are re-read every AmplifierFullPollSeconds on the
+    %       channel the SDK already has selected; reading another channel
+    %       would switch Commander's visible tab (source "commander").
     %   A change to anything that alters what an output means (mode, signal,
     %   gain, low/high-pass filter, feedback resistor) starts a new file at
     %   that scan, so every file has one scale and one filter setting.
@@ -66,8 +69,8 @@ classdef EPAcquisition < handle
         % amplifier (NaN = not recorded). [] = from rigConfig by amplifier channel.
         AmplifierAI (1,:) double = []
         AmplifierSecondaryAI (1,:) double = []
-        AmplifierPollSeconds (1,1) double = 0.1         % recording settings (signal, gain, filters)
-        AmplifierFullPollSeconds (1,1) double = 1       % all other settings
+        AmplifierPollSeconds (1,1) double = 0.1         % check telegraphs (signal, gain, filters, mode)
+        AmplifierFullPollSeconds (1,1) double = 1       % everything else, selected channel only
 
         Verbose (1,1) logical = true
     end
@@ -308,10 +311,11 @@ classdef EPAcquisition < handle
                 if numel(obj.AmplifierAI) >= k, ai(1) = obj.AmplifierAI(k); end
                 if numel(obj.AmplifierSecondaryAI) >= k, ai(2) = obj.AmplifierSecondaryAI(k); end
                 s = struct("ai", ai, "state", struct(), "scale", [NaN NaN], ...
-                    "units", ["" ""], "signal", ["" ""], "tracked", ismethod(a, "recordingState"));
+                    "units", ["" ""], "signal", ["" ""], "tracked", ismethod(a, "recordingState"), "tgCount", 0);
                 if isempty(obj.Amps), obj.Amps = s; else, obj.Amps(k) = s; end
                 if s.tracked
                     obj.readAmp(k);
+                    if ismethod(a, "telegraphCount"), obj.Amps(k).tgCount = a.telegraphCount(); end
                     obj.AmpListeners{end+1} = addlistener(a, "SettingsChanged", ...
                         @(~, ~) obj.onAmpChanged(k));
                 end
@@ -344,16 +348,34 @@ classdef EPAcquisition < handle
 
         function pollAmplifiers(obj, scan, full)
             % Find changes made in Commander (or on the amplifier itself).
+            %   With telegraphs (normal case) a new packet for a channel means its
+            %   mode, signals, gains, low-pass or whole-cell compensation changed:
+            %   only then is it re-read, which selects it (and shows its tab in
+            %   Commander). Settings Commander does not telegraph (high-pass,
+            %   holding, other compensation) are re-read every full poll on the
+            %   channel that is already selected, so polling never switches tabs.
+            %   Without telegraphs, the selected channel's recording settings are
+            %   read every poll.
             obj.LastPollTic = tic;
             if full, obj.LastFullPollTic = tic; end
             for k = 1:numel(obj.Amps)
                 if ~obj.Amps(k).tracked, continue; end
                 try
                     a = obj.Amplifier(k);
-                    if ~full
-                        % cheap check of the settings that matter for the data
-                        rec = a.recordingState();
+                    n = 0;
+                    if ismethod(a, "telegraphCount"), n = a.telegraphCount(); end
+                    selected = numel(obj.Amps) == 1 || ~ismethod(a, "isSelected") || a.isSelected();
+                    if n > 0 && n ~= obj.Amps(k).tgCount
+                        obj.Amps(k).tgCount = n;                 % Commander reported a change
+                    elseif ~selected
+                        continue
+                    elseif full
+                        % untelegraphed settings, on the channel already selected
+                    elseif n == 0
+                        rec = a.recordingState();               % no telegraphs: cheap check
                         if isempty(diffStates(obj.Amps(k).state, rec)), continue; end
+                    else
+                        continue
                     end
                     obj.handleChanges(k, obj.readAmp(k), scan, "commander");
                     obj.AmpPollFailed = false;

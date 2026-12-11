@@ -36,6 +36,14 @@ namespace Sabalab
         IntPtr h = IntPtr.Zero;
         readonly Dictionary<string, Delegate> fns = new Dictionary<string, Delegate>();
 
+        // The SDK keeps ONE selected amplifier channel per process (verified 2026-12-11: two
+        // objects selecting channels 1 and 2 both acted on the last one). Each object therefore
+        // remembers its selection and re-selects before any call if another object was last.
+        static MultiClampMsg active;
+        uint selModel, selCom, selDev; string selSn; bool selected;
+
+        public bool IsSelected { get { return selected && active == this; } }
+
         public string Serial { get; private set; }
         public uint Channel { get; private set; }
 
@@ -53,34 +61,35 @@ namespace Sabalab
         // ---- generic access: name is the part after MCCMSG_Get / MCCMSG_Set / MCCMSG_ ----
         public double GetDouble(string name)
         {
-            double v; int e = NoError;
+            Ensure(); double v; int e = NoError;
             Fn<GetDoubleFn>("MCCMSG_Get" + name)(h, out v, ref e); Check(e, "Get" + name); return v;
         }
         public void SetDouble(string name, double v)
         {
-            int e = NoError; Fn<SetDoubleFn>("MCCMSG_Set" + name)(h, v, ref e); Check(e, "Set" + name);
+            Ensure(); int e = NoError; Fn<SetDoubleFn>("MCCMSG_Set" + name)(h, v, ref e); Check(e, "Set" + name);
         }
         public uint GetUInt(string name)
         {
-            uint v; int e = NoError;
+            Ensure(); uint v; int e = NoError;
             Fn<GetUIntFn>("MCCMSG_Get" + name)(h, out v, ref e); Check(e, "Get" + name); return v;
         }
         public void SetUInt(string name, uint v)
         {
-            int e = NoError; Fn<SetUIntFn>("MCCMSG_Set" + name)(h, v, ref e); Check(e, "Set" + name);
+            Ensure(); int e = NoError; Fn<SetUIntFn>("MCCMSG_Set" + name)(h, v, ref e); Check(e, "Set" + name);
         }
         public bool GetBool(string name) { return GetUInt(name) != 0; }
         public void SetBool(string name, bool v) { SetUInt(name, v ? 1u : 0u); }
         public void Run(string name)
         {
-            int e = NoError; Fn<ActionFn>("MCCMSG_" + name)(h, ref e); Check(e, name);
+            Ensure(); int e = NoError; Fn<ActionFn>("MCCMSG_" + name)(h, ref e); Check(e, name);
         }
         public void QuickSelectButton(uint button)
         {
-            int e = NoError; Fn<SetUIntFn>("MCCMSG_QuickSelectButton")(h, button, ref e); Check(e, "QuickSelectButton");
+            Ensure(); int e = NoError; Fn<SetUIntFn>("MCCMSG_QuickSelectButton")(h, button, ref e); Check(e, "QuickSelectButton");
         }
         public double GetMeterValue(uint meter)
         {
+            // meters are shared by both channels (index 0-3), so no channel selection is needed
             double v; int e = NoError;
             Fn<MeterFn>("MCCMSG_GetMeterValue")(h, out v, meter, ref e); Check(e, "GetMeterValue"); return v;
         }
@@ -109,6 +118,7 @@ namespace Sabalab
                 sn.Clear();
                 ok = Fn<FindFn>("MCCMSG_FindNextMultiClamp")(h, out model, sn, (uint)sn.Capacity, out com, out dev, out chan, ref e) != 0;
             }
+            active = null;   // enumeration may move the selection
             return list.ToArray();
         }
 
@@ -128,14 +138,26 @@ namespace Sabalab
                     Fn<SelectFn>("MCCMSG_SelectMultiClamp")(h, model, f[1], uint.Parse(f[2]), uint.Parse(f[3]), channel, ref e);
                     Check(e, "SelectMultiClamp");
                     Serial = f[1]; Channel = channel;
+                    selModel = model; selSn = f[1]; selCom = uint.Parse(f[2]); selDev = uint.Parse(f[3]);
+                    selected = true; active = this;
                     return;
                 }
             }
             throw new Exception("No MultiClamp 700B" + (serial == "" ? "" : " " + serial) + " found. Is MultiClamp Commander running?");
         }
 
+        void Ensure()
+        {
+            if (!selected || active == this) return;
+            int e = NoError;
+            Fn<SelectFn>("MCCMSG_SelectMultiClamp")(h, selModel, selSn, selCom, selDev, Channel, ref e);
+            Check(e, "SelectMultiClamp");
+            active = this;
+        }
+
         public void Dispose()
         {
+            if (active == this) active = null;
             if (h != IntPtr.Zero) { Fn<DestroyFn>("MCCMSG_DestroyObject")(h); h = IntPtr.Zero; }
         }
 

@@ -86,7 +86,20 @@ Every amplifier change is logged as an `amplifier` event in `<session>_events.js
 | Change made... | Found | Logged at |
 |---|---|---|
 | in this program (panel, `mc.set`, `mc.run`, ...) | immediately (`SettingsChanged` event) | the scan it was made, to a few ms |
-| in Commander or on the amplifier | by polling: signal, gain, filters, mode and Rf every block (0.1 s); everything else every 1 s | the block it was found in (up to 0.1 s late) |
+| in Commander or on the amplifier | mode, signals, gains, low-pass, whole-cell: from Commander's telegraphs, checked every block (0.1 s), every channel. High-pass, holding, other compensation: re-read every 1 s on the channel already selected | the block it was found in (up to 0.1 s late) |
+
+**Telegraphs and channel selection.** The SDK addresses one channel per process at a time.
+Switching channels takes about 60 ms and also switches Commander's visible tab ("V-Clamp 1"
+vs "V-Clamp 2"). Polling both channels would therefore make Commander flip tabs under the
+user's mouse. Instead, the recording and the panel subscribe to Commander's telegraphs
+(`MultiClamp700B.telegraph()`, `src/dotnet/MultiClampTelegraph.cs`). Commander pushes a
+packet for each channel whenever its mode, output signals, gains, low-pass filters,
+whole-cell compensation or external command sensitivity change. A channel's settings are
+re-read only after such a packet arrives or after a change made here. The settings
+Commander does not telegraph are checked only on the channel the SDK already has selected,
+so a Commander change to holding or high-pass on the other channel is caught the next time
+that channel is read. The meters are shared by both channels and need no switching. A panel
+refresh of both channels takes about 1 ms.
 
 A change to anything that alters what a recorded output means starts a new file at that scan:
 mode, output signal, gain, low-pass or high-pass filter, or feedback resistor. Each file
@@ -137,16 +150,24 @@ have the expected effect on AI0/AI1. Scales, all multiplied by the output gain: 
 - The auto functions can take more than 3 s, so `run("Auto...")` allows 15 s.
 - `ZapDuration` and `BuzzDuration` read back as garbage (~1e-41) in alternate modes, so the
   recording does not track them.
-- The meters lag a setting change by about 0.5 s.
-- Channel 2 is cabled, but Commander shows only the Channel 1 panel and reports channel 2 as
-  "not open" to the SDK. Its AI/AO wiring in `rigConfig` is unset until it can be verified;
-  `openRigAmplifiers()` skips it with a warning.
+- The meters lag a setting change by about 0.5 s. `GetMeterValue` indexes four meters shared
+  by both channels (ch1 V, ch1 I, ch2 V, ch2 I); `getMeter(1|2)` picks this channel's.
+- Channel selection is per process (see above). Every bridge call re-selects its own channel
+  if another object was last.
+- Telegraphs carry the external command sensitivity, which the SDK cannot read: 20 mV/V in
+  VC and 0.4 nA/V in IC on this rig. It is saved in each file's amplifier state
+  (`extCmdSensitivity`).
+- Channel 2's outputs are not wired to any of this board's 32 inputs. Changing its output
+  gains moved none of them, so its AIs in `rigConfig` stay unset and it isn't recorded.
+- AI1's DC offset moved by about 46 mV (4.6 mV of Vm) during the afternoon of 2026-12-11; the
+  scale stayed at exactly 10 V/V. Check the grounding if absolute Vm matters.
 
 ## Rig configuration
 
 `src/rigConfig.m` holds the hardware identity and wiring. The classes find the NI board by
 **serial number** (`2A4ABE9`, currently `Dev1`) with `findNIDevice`, so adding a second board
-cannot redirect acquisition or outputs to it. `c.amp(k)` gives each MultiClamp channel's
+cannot redirect acquisition or outputs to it. A second USB-6453 (serial 2A4ABDE, currently
+`Dev2`) is attached and is not used. `c.amp(k)` gives each MultiClamp channel's
 wiring. Channel 1 is on AI0 (primary output), AI1 (secondary output) and AO0 (external
 command, 20 mV/V). The command sensitivity is a Commander setting that the SDK can't read,
 so it is stored in `rigConfig`.
@@ -172,4 +193,6 @@ testStimulatorHardware    % 0 V launches during recording; drives nothing
 testMultiClampControl     % every setting, holding/signal/gain effects, auto functions, IC
 testAmplifierScaling      % gain/filter changes, ours and "Commander's", mid-recording -> new files, events
 testMultiClampPanel       % drives the control window while recording; saves a screenshot
+% BOTH CHANNELS, any headstage (changes output gains only):
+testMultiClampChannels    % two channels in one session; channel 2 change found by telegraph
 ```

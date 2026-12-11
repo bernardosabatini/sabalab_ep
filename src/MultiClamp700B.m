@@ -137,6 +137,11 @@
             obj.net(@() obj.Net.Select(uint32(opts.Channel), char(opts.SerialNumber)));
             obj.SerialNumber = string(obj.Net.Serial);
             obj.Channel = double(obj.Net.Channel);
+            try
+                Sabalab.MultiClampTelegraph.Open(char(obj.SerialNumber), uint32(obj.Channel));
+            catch e
+                warning("MultiClamp700B:telegraph", "Telegraph subscription failed: %s", e.message);
+            end
         end
 
         %% generic access
@@ -342,9 +347,58 @@
             end
         end
 
+        function n = telegraphCount(obj)
+            %TELEGRAPHCOUNT Telegraph packets received from Commander for this channel.
+            %   Commander sends one whenever mode, an output's signal, gain or
+            %   low-pass, whole-cell compensation or the external command
+            %   sensitivity changes, so a new count means the recording state
+            %   changed. Reading it costs nothing and needs no channel selection.
+            n = double(Sabalab.MultiClampTelegraph.Count(char(obj.SerialNumber), uint32(obj.Channel)));
+        end
+
+        function t = telegraph(obj)
+            %TELEGRAPH Latest telegraph from Commander for this channel ([] if none yet).
+            %   Fields: mode, primary/secondary signal id, gain, scale (output V
+            %   per unit, before gain) and its units, lowPass; membraneCap and
+            %   seriesResistance (whole-cell compensation, 0 when off);
+            %   extCmdSensitivity (V/V in VC, A/V in IC, 0 in I=0).
+            b = uint8(Sabalab.MultiClampTelegraph.Packet(char(obj.SerialNumber), uint32(obj.Channel)));
+            t = [];
+            if numel(b) < 188, return; end
+            u = @(o) double(typecast(b(o+1:o+4), 'uint32'));
+            d = @(o) typecast(b(o+1:o+8), 'double');
+            units = ["V/V", "V/mV", "V/uV", "V/A", "V/mA", "V/uA", "V/nA", "V/pA"];
+            un = @(k) units(min(k, numel(units) - 1) + 1);
+            t.count = obj.telegraphCount();
+            t.mode = obj.Modes(min(u(20), 2) + 1);
+            t.primarySignalId = u(24);   t.primaryGain = d(28);
+            t.primaryScale = d(36);      t.primaryScaleUnits = un(u(44));
+            t.primaryLowPass = d(48);
+            t.membraneCap = d(56);
+            t.extCmdSensitivity = d(64);
+            t.secondarySignalId = u(72); t.secondaryScale = d(76);
+            t.secondaryScaleUnits = un(u(84));
+            t.secondaryGain = d(92);     t.secondaryLowPass = d(100);
+            t.seriesResistance = d(172);
+            t.commanderVersion = string(deblank(char(b(109:124))));
+        end
+
+        function tf = isSelected(obj)
+            %ISSELECTED True if this channel is the SDK's current selection.
+            %   The SDK addresses one channel per process at a time, and switching
+            %   (about 60 ms) also switches Commander's visible tab.
+            tf = logical(obj.Net.IsSelected);
+        end
+
         function v = getMeter(obj, k)
-            %GETMETER Commander meter k in SI units: 1 = Vm (V), 2 = Im (A); 3-4 = resistance / Irms when enabled.
-            v = obj.net(@() obj.Net.GetMeterValue(uint32(k - 1)));
+            %GETMETER This channel's Commander meter in SI units: k = 1 Vm (V), 2 Im (A).
+            %   The SDK's four meters are shared by both channels (ch1 V, ch1 I,
+            %   ch2 V, ch2 I; checked against Commander's display 2026-12-11).
+            arguments
+                obj
+                k (1,1) double {mustBeMember(k, [1 2])}
+            end
+            v = obj.net(@() obj.Net.GetMeterValue(uint32(2 * (obj.Channel - 1) + k - 1)));
         end
 
         %% convenience wrappers kept for readability
@@ -368,6 +422,14 @@
             s.primarySignalName = obj.getPrimarySignal();
             s.secondarySignalName = obj.getSecondarySignal();
             try, s.feedbackOhms = obj.getFeedbackResistor(); catch, end
+            try
+                t = obj.telegraph();
+                if ~isempty(t)
+                    s.extCmdSensitivity = t.extCmdSensitivity;   % V/V (VC) or A/V (IC); not readable via the SDK
+                    s.telegraph = t;
+                end
+            catch
+            end
         end
 
         function delete(obj)
@@ -403,13 +465,15 @@
             persistent loaded
             if ~isempty(loaded), return; end
             here = fileparts(mfilename("fullpath"));
-            src = fullfile(here, "dotnet", "MultiClampMsg.cs");
+            src = fullfile(here, "dotnet", ["MultiClampMsg.cs", "MultiClampTelegraph.cs"]);
             out = fullfile(here, "..", "build", "SabalabMultiClamp.dll");
-            s = dir(src); o = dir(out);
-            if isempty(o) || o.datenum < s.datenum
+            o = dir(out);
+            newest = max(arrayfun(@(f) dir(f).datenum, src));
+            if isempty(o) || o.datenum < newest
                 if ~isfolder(fileparts(out)), mkdir(fileparts(out)); end
                 csc = fullfile(getenv("WINDIR"), "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
-                [status, msg] = system(sprintf('"%s" /nologo /target:library /platform:x64 /out:"%s" "%s"', csc, out, src));
+                [status, msg] = system(sprintf('"%s" /nologo /target:library /platform:x64 /r:System.Windows.Forms.dll /out:"%s" %s', ...
+                    csc, out, strjoin('"' + src + '"', " ")));
                 if status ~= 0, error("MultiClamp700B:build", "Building the .NET bridge failed:\n%s", msg); end
             end
             NET.addAssembly(char(java.io.File(out).getCanonicalPath()));

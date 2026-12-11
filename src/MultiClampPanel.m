@@ -9,13 +9,15 @@ classdef MultiClampPanel < handle
     %   here is then logged in the recording at the scan it was made, and a
     %   change to signal, gain or filters starts a new file at that scan.
     %
-    %   The panel re-reads the amplifier every RefreshSeconds, so changes made
-    %   in MultiClamp Commander still show up here (and the recording finds
-    %   them by polling). Values the amplifier does not accept snap to the
-    %   nearest one it does; the panel always shows what the amplifier reports.
+    %   Changes made in MultiClamp Commander still show up here: Commander
+    %   telegraphs mode, signal, gain, filter and whole-cell changes for every
+    %   channel, and the selected channel is re-read every SlowRefreshSeconds.
+    %   Values the amplifier does not accept snap to the nearest one it does;
+    %   the panel always shows what the amplifier reports.
 
     properties
-        RefreshSeconds (1,1) double = 0.5
+        RefreshSeconds (1,1) double = 0.5       % meters, and channels Commander reports changed
+        SlowRefreshSeconds (1,1) double = 2     % full re-read of the already-selected channel
     end
 
     properties (SetAccess = private)
@@ -62,18 +64,34 @@ classdef MultiClampPanel < handle
             obj.Amplifiers = amps;
             obj.RefreshSeconds = opts.RefreshSeconds;
             obj.build(opts.Visible);
-            obj.refresh();
+            obj.refresh(true);
             obj.Timer = timer(ExecutionMode="fixedSpacing", Period=obj.RefreshSeconds, ...
                 BusyMode="drop", TimerFcn=@(~, ~) obj.refresh(), Name="MultiClampPanel");
             start(obj.Timer);
         end
 
-        function refresh(obj)
-            %REFRESH Re-read every channel and update the controls that changed.
+        function refresh(obj, force)
+            %REFRESH Update meters, and re-read channels that may have changed.
+            %   Meters need no channel selection. A channel's settings are re-read
+            %   when Commander telegraphs a change for it, and every
+            %   SlowRefreshSeconds if it is already the selected channel (settings
+            %   Commander does not telegraph, e.g. holding). Selecting another
+            %   channel switches Commander's tab, so the panel avoids it.
+            %   refresh(true) re-reads every channel.
+            arguments
+                obj
+                force (1,1) logical = false
+            end
             if isempty(obj.Figure) || ~isvalid(obj.Figure), return; end
             for k = 1:numel(obj.Amplifiers)
                 try
-                    obj.refreshChannel(k);
+                    a = obj.Amplifiers(k);
+                    obj.updateMeters(k);
+                    c = obj.Ch{k};
+                    if force || a.telegraphCount() ~= c.tgCount || ...
+                            (a.isSelected() && toc(c.readTic) >= obj.SlowRefreshSeconds)
+                        obj.refreshChannel(k);
+                    end
                 catch e
                     obj.say("Channel %d: %s", obj.Amplifiers(k).Channel, e.message);
                 end
@@ -123,7 +141,7 @@ classdef MultiClampPanel < handle
             rows{7} = '1x';                     % compensation (VC or IC)
             g = uigridlayout(p, [12 1], RowHeight=rows, RowSpacing=4, Padding=[6 6 6 6]);
             c = struct(); c.num = struct(); c.bool = struct(); c.dd = struct(); c.unitLbl = struct();
-            c.shown = struct(); c.mode = "";
+            c.shown = struct(); c.mode = ""; c.tgCount = -1; c.readTic = tic;
 
             % meters
             m = uigridlayout(g, [1 3], ColumnWidth={'1x', '1x', 70}, Padding=0);
@@ -267,13 +285,21 @@ classdef MultiClampPanel < handle
                 setDropdown(c.dd.(n), double(st.(n)));
             end
             c.shown = st;
+            try, c.rf.Text = sprintf("Rf %s", ohmText(a.getFeedbackResistor())); catch, end
+            c.tgCount = a.telegraphCount();
+            c.readTic = tic;
+            obj.Ch{k} = c;
+            obj.updateMeters(k);
+        end
+
+        function updateMeters(obj, k)
+            % Meters are shared by both channels in the SDK: no channel selection needed.
+            a = obj.Amplifiers(k); c = obj.Ch{k};
             try
                 c.vm.Text = sprintf("%.1f mV", a.getMeter(1) * 1e3);
                 c.im.Text = sprintf("%.1f pA", a.getMeter(2) * 1e12);
-                c.rf.Text = sprintf("Rf %s", ohmText(a.getFeedbackResistor()));
             catch
             end
-            obj.Ch{k} = c;
         end
 
         function act(obj, k, f)

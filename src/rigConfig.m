@@ -14,8 +14,8 @@ c.amp(1) = struct("channel", 1, ...
     "aoCommand", "ao0", ...      % AO0 -> external command
     "vcCmdSensitivity", 0.020);  % 20 mV/V, measured; not readable via SDK
 c.amp(2) = struct("channel", 2, ...
-    "aiPrimary", NaN, ...        % hooked up 2026-12-11; inputs not yet verified
-    "aiSecondary", NaN, ...      % (Commander does not expose channel 2 yet)
+    "aiPrimary", NaN, ...        % 2026-12-11: its outputs are on no AI of this board (checked
+    "aiSecondary", NaN, ...      % all 32 by changing its output gains); maybe the 2nd board
     "aoCommand", "", ...
     "vcCmdSensitivity", NaN);
 

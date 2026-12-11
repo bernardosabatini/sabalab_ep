@@ -55,7 +55,10 @@ for k = 1:4
     assert(ch(1).amplifierChannel == 1 && ch(2).amplifierChannel == 1);
 end
 assert(max(mP) - min(mP) < 10, "scaled current should not depend on gain (%s pA)", mat2str(mP, 3));
-assert(all(abs(mS - (-20)) < 2), "secondary should read about -20 mV (%s)", mat2str(mS, 3));
+% the absolute level carries the AI1 input offset (it drifted by ~5 mV of Vm on 2026-12-11), so
+% check that the secondary is independent of its gain and roughly at holding
+assert(max(mS) - min(mS) < 1, "scaled secondary should not depend on gain (%s mV)", mat2str(mS, 3));
+assert(all(abs(mS - (-20)) < 5), "secondary should read about -20 mV (%s)", mat2str(mS, 3));
 
 ev = readEPEvents(fullfile(saveDir, acq.SessionName + "_events.jsonl"));
 disp(ev(:, ["scan", "type", "label"]));
