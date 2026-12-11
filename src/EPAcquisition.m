@@ -21,7 +21,8 @@ classdef EPAcquisition < handle
     %   Recording is gap-free while running, including across newFile().
 
     properties
-        Device (1,1) string = "Dev1"
+        DeviceSerial (1,1) string = rigConfig().niSerial  % board to use; Device is looked up from it
+        Device (1,1) string = "Dev1"                    % used only if DeviceSerial is ""
         Rate (1,1) double {mustBePositive} = 10000      % scans/s
         AIChannels (1,:) double = 0:2                   % ai numbers
         AINames (1,:) string = ["ai0","ai1","ai2"]
@@ -175,6 +176,7 @@ classdef EPAcquisition < handle
 
     methods (Access = private)
         function d = buildDaq(obj)
+            if obj.DeviceSerial ~= "", obj.Device = findNIDevice(obj.DeviceSerial); end
             d = daq("ni");
             d.Rate = obj.Rate;
             for k = 1:numel(obj.AIChannels)
@@ -278,6 +280,7 @@ classdef EPAcquisition < handle
             m.dataType = "single";
             m.layout = "interleaved: scan-major, one value per channel per scan";
             m.device = obj.Device;
+            m.deviceSerial = obj.DeviceSerial;
             m.rate = obj.Rate;
             m.session = obj.SessionName;
             m.fileIndex = obj.FileIndex;

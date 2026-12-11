@@ -1,11 +1,12 @@
-function testAcquisitionHardware(saveDir, device)
+﻿function testAcquisitionHardware(saveDir, device)
 %TESTACQUISITIONHARDWARE Record 3 AI + 3 DI for ~4 s with a mid-run file
 %   rollover, then check that no scans were lost or duplicated. Inputs only.
 arguments
     saveDir (1,1) string = fullfile(tempdir, "sabalab_ep_test")
-    device (1,1) string = "Dev1"
+    device (1,1) string = ""     % "" = the rig board from rigConfig (by serial)
 end
 addpath(fullfile(fileparts(mfilename("fullpath")), "..", "src"));
+if device == "", device = findNIDevice(rigConfig().niSerial); end
 if isfolder(saveDir), rmdir(saveDir, "s"); end
 
 acq = EPAcquisition(SaveDir=saveDir, Device=device, Rate=10000, ...

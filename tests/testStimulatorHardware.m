@@ -1,4 +1,4 @@
-function testStimulatorHardware(saveDir, device)
+﻿function testStimulatorHardware(saveDir, device)
 %TESTSTIMULATORHARDWARE Launch outputs while recording and check the recording
 %   is uninterrupted and the launches are logged.
 %   SAFE BY DESIGN: every AO sample is 0 V and the marker line is held low,
@@ -6,9 +6,10 @@ function testStimulatorHardware(saveDir, device)
 %   task (AO + clocked DO marker) runs alongside acquisition.
 arguments
     saveDir (1,1) string = fullfile(tempdir, "sabalab_ep_test")
-    device (1,1) string = "Dev1"
+    device (1,1) string = ""     % "" = the rig board from rigConfig (by serial)
 end
 addpath(fullfile(fileparts(mfilename("fullpath")), "..", "src"));
+if device == "", device = findNIDevice(rigConfig().niSerial); end
 if isfolder(saveDir), rmdir(saveDir, "s"); end
 
 % waveform shape check (no hardware)

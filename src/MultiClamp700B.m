@@ -70,6 +70,16 @@ classdef MultiClamp700B < handle
         function s = getSecondarySignal(obj),  s = double(obj.net(@() obj.Net.GetSecondarySignal())); end
         function g = getSecondaryGain(obj),    g = obj.net(@() obj.Net.GetSecondarySignalGain()); end
 
+        function r = getFeedbackResistor(obj, mode)
+            %GETFEEDBACKRESISTOR Feedback resistor in ohms for "VC" or "IC" (default: current mode).
+            arguments
+                obj
+                mode (1,1) string = obj.getMode()
+            end
+            r = double(obj.net(@() obj.Net.GetFeedbackResistor(mode == "VC")));
+        end
+        function v = getMeter(obj, k),         v = obj.net(@() obj.Net.GetMeterValue(uint32(k - 1))); end
+
         function autoPipetteOffset(obj),       obj.net(@() obj.Net.AutoPipetteOffset()); end
         function autoFastComp(obj),            obj.net(@() obj.Net.AutoFastComp()); end
         function autoSlowComp(obj),            obj.net(@() obj.Net.AutoSlowComp()); end

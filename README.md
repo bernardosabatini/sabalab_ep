@@ -70,6 +70,25 @@ mc.setMode("VC"); mc.setHolding(-0.070); mc.setHoldingEnable(true);
 acq.Amplifier = mc;               % state saved in each file's .json
 ```
 
+## Rig configuration
+
+`src/rigConfig.m` holds the hardware identity and wiring. The classes find the NI board by
+**serial number** (`2A4ABE9`, currently `Dev1`) with `findNIDevice`, so adding a second board
+cannot redirect acquisition or outputs to it. The MultiClamp is on AI0 (primary output,
+membrane current) and AO0 (external command, 20 mV/V; this Commander setting is not readable
+through the SDK, so it lives in `rigConfig`).
+
+## Cell parameters
+
+```matlab
+r = measureCell()            % +10 mV steps, 10 repeats at 100 kHz: Rs, Rm, Cm
+```
+
+Current scaling comes from the amplifier (feedback resistor x gain). On the model cell
+(2026-12-11): Rs 9.6 MΩ, Rm 500 MΩ, Cm 36 pF (35.5 pF from transient charge), tau 341 µs.
+
+![model cell test pulse](docs/model_cell_test_pulse.png)
+
 ## Tests (need the board)
 
 ```matlab

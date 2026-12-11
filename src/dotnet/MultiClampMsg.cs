@@ -78,6 +78,15 @@ namespace Sabalab
         public void SetPrimarySignalLPF(double v) { int e = NoError; MCCMSG_SetPrimarySignalLPF(h, v, ref e); Check(e, "SetPrimarySignalLPF"); }
         public uint GetSecondarySignal() { uint v; int e = NoError; MCCMSG_GetSecondarySignal(h, out v, ref e); Check(e, "GetSecondarySignal"); return v; }
         public double GetSecondarySignalGain() { double v; int e = NoError; MCCMSG_GetSecondarySignalGain(h, out v, ref e); Check(e, "GetSecondarySignalGain"); return v; }
+        // Feedback resistor (ohms, as reported) for the selected channel; vc=true for voltage clamp.
+        public uint GetFeedbackResistor(bool vc)
+        {
+            uint v; int e = NoError;
+            if (Channel == 2) { if (vc) MCCMSG_GetFeedbackResistorVC2(h, out v, ref e); else MCCMSG_GetFeedbackResistorIC2(h, out v, ref e); }
+            else { if (vc) MCCMSG_GetFeedbackResistorVC1(h, out v, ref e); else MCCMSG_GetFeedbackResistorIC1(h, out v, ref e); }
+            Check(e, "GetFeedbackResistor");
+            return v;
+        }
         public double GetMeterValue(uint meter) { double v; int e = NoError; MCCMSG_GetMeterValue(h, out v, meter, ref e); Check(e, "GetMeterValue"); return v; }
         public void AutoPipetteOffset() { int e = NoError; MCCMSG_AutoPipetteOffset(h, ref e); Check(e, "AutoPipetteOffset"); }
         public void AutoFastComp() { int e = NoError; MCCMSG_AutoFastComp(h, ref e); Check(e, "AutoFastComp"); }
@@ -118,6 +127,10 @@ namespace Sabalab
         [DllImport(Dll)] static extern bool MCCMSG_GetSecondarySignal(IntPtr h, out uint v, ref int e);
         [DllImport(Dll)] static extern bool MCCMSG_GetSecondarySignalGain(IntPtr h, out double v, ref int e);
         [DllImport(Dll)] static extern bool MCCMSG_GetMeterValue(IntPtr h, out double v, uint meter, ref int e);
+        [DllImport(Dll)] static extern bool MCCMSG_GetFeedbackResistorVC1(IntPtr h, out uint v, ref int e);
+        [DllImport(Dll)] static extern bool MCCMSG_GetFeedbackResistorIC1(IntPtr h, out uint v, ref int e);
+        [DllImport(Dll)] static extern bool MCCMSG_GetFeedbackResistorVC2(IntPtr h, out uint v, ref int e);
+        [DllImport(Dll)] static extern bool MCCMSG_GetFeedbackResistorIC2(IntPtr h, out uint v, ref int e);
         [DllImport(Dll)] static extern bool MCCMSG_AutoPipetteOffset(IntPtr h, ref int e);
         [DllImport(Dll)] static extern bool MCCMSG_AutoFastComp(IntPtr h, ref int e);
         [DllImport(Dll)] static extern bool MCCMSG_AutoSlowComp(IntPtr h, ref int e);
