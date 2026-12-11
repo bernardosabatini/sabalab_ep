@@ -18,6 +18,11 @@
     %   seconds, hertz; RsCompCorrection/Prediction in percent. Holding,
     %   TestSignalAmplitude and PulseAmplitude are volts in VC, amps in IC.
     %   Commander keeps separate values per mode; get/set act on the current mode.
+    %
+    %   Every change made through this object (set, setMode, run, restore,
+    %   quickSelect) fires the SettingsChanged event, so a recording
+    %   (EPAcquisition) can note it at once; changes made in Commander are
+    %   found by polling recordingState()/getAll().
 
     properties (Constant)
         Modes = ["VC", "IC", "I=0"]           % MCCMSG_MODE_VCLAMP=0, ICLAMP=1, ICLAMPZERO=2
@@ -84,6 +89,22 @@
 
         % Feedback resistor selector -> ohms (700B). VC index 1 = 500 MOhm verified on the rig.
         FeedbackOhms = [50e6 500e6 5e9]
+
+        % Values the 700B accepts (others snap to the nearest; read back on the rig 2026-12-11).
+        PrimaryGains   = [1 2 5 10 20 50 100 200 500 1000 2000]
+        SecondaryGains = [1 2 5 10 20 50 100]
+        PrimaryLPFs    = [100 200 300 400 600 800 1000 1600 2000 3000 4000 6000 8000 10000 16000 20000 30000 100000]  % 100 kHz = bypass
+        PrimaryHPFs    = [0 0.1 1 3 10 30 100 300]       % 0 = DC
+        SecondaryLPFs  = [10000 100000]                  % 100 kHz = bypass
+
+        % Settings that change what a recorded output means (signal, scale or
+        % filtering). A change in any of them starts a new data file.
+        RecordingSettings = ["PrimarySignal", "PrimarySignalGain", "PrimarySignalLPF", ...
+            "PrimarySignalHPF", "SecondarySignal", "SecondarySignalGain", "SecondarySignalLPF"]
+    end
+
+    events
+        SettingsChanged     % fired after any change made through this object
     end
 
     properties (SetAccess = private)
@@ -94,6 +115,7 @@
 
     properties (Access = private)
         Net = []
+        Quiet = 0           % >0 while a multi-step change is in progress (one notify at the end)
     end
 
     methods
@@ -141,6 +163,7 @@
                 case "bool",   obj.net(@() obj.Net.SetBool(char(row.name), logical(value)));
                 case "uint",   obj.net(@() obj.Net.SetUInt(char(row.name), uint32(value)));
             end
+            obj.changed();
         end
 
         function run(obj, action)
@@ -155,11 +178,13 @@
                 c = onCleanup(@() obj.net(@() obj.Net.SetUInt('TimeOut', uint32(obj.TimeoutMs))));
             end
             obj.net(@() obj.Net.Run(char(action)));
+            obj.changed();
         end
 
         function quickSelect(obj, button)
             %QUICKSELECT Press Commander quick-select button 1, 2 or 3.
             obj.net(@() obj.Net.QuickSelectButton(uint32(button - 1)));
+            obj.changed();
         end
 
         function s = getAll(obj)
@@ -181,6 +206,8 @@
             %RESTORE Put back a getAll() snapshot (switches to its mode first).
             %   Only settings that differ are written; enables are written last so
             %   compensation values are in place before they are switched on.
+            obj.Quiet = obj.Quiet + 1;
+            c = onCleanup(@() obj.endQuiet());
             if obj.getMode() ~= s.mode, obj.setMode(s.mode); end
             names = string(fieldnames(s))';
             names(names == "mode") = [];
@@ -217,6 +244,7 @@
             k = find(obj.Modes == upper(string(mode)), 1);
             if isempty(k), error("MultiClamp700B:mode", "Mode must be VC, IC or I=0."); end
             obj.net(@() obj.Net.SetUInt('Mode', uint32(k - 1)));
+            obj.changed();
         end
 
         function m = getMode(obj)
@@ -299,8 +327,23 @@
             key = sprintf("%s|%s|%g", obj.getMode(), sc.signal, sc.scale);
         end
 
+        function st = recordingState(obj)
+            %RECORDINGSTATE Mode, output signals, gains, filters and feedback resistor.
+            %   Cheap (about 2 ms); a change in any field means recorded data
+            %   from this amplifier has a new meaning, scale or filtering.
+            st.mode = obj.getMode();
+            for n = obj.RecordingSettings
+                st.(n) = obj.get(n);
+            end
+            try
+                st.feedbackOhms = obj.getFeedbackResistor(ifelse(st.mode == "VC", "VC", "IC"));
+            catch
+                st.feedbackOhms = NaN;
+            end
+        end
+
         function v = getMeter(obj, k)
-            %GETMETER Commander meter k (1-4) in SI units.
+            %GETMETER Commander meter k in SI units: 1 = Vm (V), 2 = Im (A); 3-4 = resistance / Irms when enabled.
             v = obj.net(@() obj.Net.GetMeterValue(uint32(k - 1)));
         end
 
@@ -375,6 +418,15 @@
     end
 
     methods (Access = private)
+        function changed(obj)
+            if obj.Quiet == 0, notify(obj, "SettingsChanged"); end
+        end
+
+        function endQuiet(obj)
+            obj.Quiet = max(0, obj.Quiet - 1);
+            obj.changed();
+        end
+
         function row = setting(obj, name)
             row = obj.Settings(obj.Settings.name == string(name), :);
             if isempty(row)

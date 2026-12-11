@@ -4,6 +4,7 @@ classdef EPAcquisition < handle
     %   acq = EPAcquisition(SaveDir="D:\data\cell1");
     %   acq.AIChannels = 0:2;  acq.AINames = ["Im","Vm","aux"];
     %   acq.DILines = "port0/line0:2";
+    %   acq.Amplifier = openRigAmplifiers();   % optional: scale + track the MultiClamp
     %   acq.start();          % runs until stop(), writing every block to disk
     %   acq.newFile();        % roll over to a new file with no gap in the data
     %   acq.logEvent("note", "drug on");
@@ -16,9 +17,25 @@ classdef EPAcquisition < handle
     %   the absolute scan index, which runs on across file rollovers.
     %   Read files back with readEPData and readEPEvents.
     %
+    %   Amplifier tracking. With Amplifier set (one MultiClamp700B or an array,
+    %   e.g. both channels), the AI channels wired to each amplifier's primary
+    %   and secondary outputs are scaled from its live state (pA for currents,
+    %   mV for potentials), and every settings change is logged as an
+    %   "amplifier" event listing each setting's old and new value:
+    %     - changes made through this program (MultiClamp700B.set/run/...,
+    %       MultiClampPanel) are caught the moment they are made (source
+    %       "interface");
+    %     - changes made in MultiClamp Commander are found by polling: signal,
+    %       gain, filters, mode and feedback resistor every block
+    %       (AmplifierPollSeconds), everything else every
+    %       AmplifierFullPollSeconds (source "commander").
+    %   A change to anything that alters what an output means (mode, signal,
+    %   gain, low/high-pass filter, feedback resistor) starts a new file at
+    %   that scan, so every file has one scale and one filter setting.
+    %
     %   Note: the toolbox hands data over in whole blocks (BlockSeconds), so on
     %   stop() up to one block of the most recent data is not delivered.
-    %   Recording is gap-free while running, including across newFile().
+    %   Recording is gap-free while running, including across new files.
 
     properties
         DeviceSerial (1,1) string = rigConfig().niSerial  % board to use; Device is looked up from it
@@ -42,18 +59,15 @@ classdef EPAcquisition < handle
         % reported but never stop acquisition or saving.
         DataAvailableFcn = []
 
-        % Optional object with a getState() method (e.g. MultiClamp700B);
-        % its state is stored in each file's metadata. If it also has
-        % outputScales(), the AI channels wired to its primary (AmplifierAI)
-        % and secondary (AmplifierSecondaryAI) outputs are scaled
-        % automatically (pA for currents, mV for potentials), and the amplifier
-        % is polled every AmplifierPollSeconds: when mode, signal, gain or
-        % feedback resistor changes, an "amplifier" event is logged and a new
-        % file is started, so every file has a single scale.
+        % Amplifier(s): a MultiClamp700B, an array of them, or any object with
+        % getState() (stored in metadata only). See the class help.
         Amplifier = []
-        AmplifierAI (1,1) double = rigConfig().aiCurrent
-        AmplifierSecondaryAI (1,1) double = rigConfig().aiSecondary
-        AmplifierPollSeconds (1,1) double = 1
+        % AI wired to each amplifier's primary / secondary output, one entry per
+        % amplifier (NaN = not recorded). [] = from rigConfig by amplifier channel.
+        AmplifierAI (1,:) double = []
+        AmplifierSecondaryAI (1,:) double = []
+        AmplifierPollSeconds (1,1) double = 0.1         % recording settings (signal, gain, filters)
+        AmplifierFullPollSeconds (1,1) double = 1       % all other settings
 
         Verbose (1,1) logical = true
     end
@@ -74,15 +88,15 @@ classdef EPAcquisition < handle
         EventFid = -1
         FileFirstScan = 0
         FileStart datetime = NaT
-        RolloverPending = false
-        RolloverNote = ""
+        FileNote = ""
+        RollQ = struct("scan", {}, "note", {})   % pending new files, by absolute scan
         HookErrorCount = 0
         LastBlockTic = []
-        AmpKey = ""
-        AmpScale = [NaN NaN]                 % [primary secondary]
-        AmpUnits = ["" ""]
-        AmpSignal = ["" ""]
+        StartTic = []
+        Amps = struct([])                        % per amplifier: ai, state, scale, units, signal
+        AmpListeners = {}
         LastPollTic = []
+        LastFullPollTic = []
         AmpPollFailed = false
     end
 
@@ -105,13 +119,13 @@ classdef EPAcquisition < handle
             obj.FileIndex = 0;
             obj.LastError = [];
             obj.HookErrorCount = 0;
-            obj.LastBlockTic = [];
+            obj.LastBlockTic = []; obj.StartTic = [];
+            obj.RollQ = obj.RollQ([]);
             obj.SessionStart = datetime("now", "Format", "yyyy-MM-dd HH:mm:ss.SSS");
             obj.SessionName = obj.BaseName + "_" + string(obj.SessionStart, "yyyyMMdd_HHmmss");
 
             obj.EventFid = fopen(fullfile(obj.SaveDir, obj.SessionName + "_events.jsonl"), "a");
-            obj.AmpKey = ""; obj.AmpPollFailed = false;
-            obj.pollAmplifier();
+            obj.setupAmplifiers();
             obj.openFile("");
             obj.writeEvent(0, "start", "", struct("rate", obj.Rate));
 
@@ -119,6 +133,7 @@ classdef EPAcquisition < handle
             obj.Daq.ScansAvailableFcn = @(src, ~) obj.onScans(src);
             obj.Daq.ErrorOccurredFcn = @(~, evt) obj.onError(evt);
             start(obj.Daq, "continuous");
+            obj.StartTic = tic;
             obj.IsRunning = true;
             obj.say("Acquiring %d AI + %d DI at %g Hz -> %s", numel(obj.AIChannels), ...
                 obj.numDI(), obj.Rate, obj.CurrentFile);
@@ -126,6 +141,7 @@ classdef EPAcquisition < handle
 
         function stop(obj)
             if ~obj.IsRunning && isempty(obj.Daq), return; end
+            cellfun(@delete, obj.AmpListeners); obj.AmpListeners = {};
             if ~isempty(obj.Daq) && isvalid(obj.Daq)
                 stop(obj.Daq);
                 obj.drain(obj.Daq);                 % write whatever is left in the buffer
@@ -133,6 +149,7 @@ classdef EPAcquisition < handle
                 obj.Daq.ErrorOccurredFcn = [];
             end
             obj.IsRunning = false;
+            obj.RollQ = obj.RollQ([]);
             obj.writeEvent(obj.ScansAcquired, "stop", "", struct());
             obj.closeFile();
             if obj.EventFid > 0, fclose(obj.EventFid); obj.EventFid = -1; end
@@ -141,14 +158,13 @@ classdef EPAcquisition < handle
         end
 
         function newFile(obj, note)
-            %NEWFILE Start a new data file at the next block boundary. No scans are lost.
+            %NEWFILE Start a new data file now (at the current scan). No scans are lost.
             arguments
                 obj
                 note (1,1) string = ""
             end
             if ~obj.IsRunning, error("EPAcquisition:notRunning", "Not running."); end
-            obj.RolloverNote = note;
-            obj.RolloverPending = true;
+            obj.queueRollover(obj.currentScanEstimate(), note);
         end
 
         function logEvent(obj, type, label, details)
@@ -180,9 +196,14 @@ classdef EPAcquisition < handle
             %CURRENTSCANESTIMATE Scans acquired by hardware so far (includes those not yet written).
             %   Interpolates from the wall-clock time of the last delivered block,
             %   so it is good to a few ms rather than to one block.
+            %   Before the first block arrives (the toolbox can take ~2 s to
+            %   deliver it) it counts from the moment the hardware started.
             n = obj.ScansAcquired;
-            if obj.IsRunning && ~isempty(obj.LastBlockTic)
+            if ~obj.IsRunning, return; end
+            if ~isempty(obj.LastBlockTic)
                 n = obj.ScansAcquired + round(toc(obj.LastBlockTic) * obj.Rate);
+            elseif ~isempty(obj.StartTic)
+                n = round(toc(obj.StartTic) * obj.Rate);
             end
         end
 
@@ -226,22 +247,16 @@ classdef EPAcquisition < handle
 
         function drain(obj, src)
             n = src.NumScansAvailable;
-            if n == 0
-                if obj.RolloverPending, obj.rollover(); end
-                return
-            end
+            if n == 0, return; end
             x = read(src, n, "OutputFormat", "Matrix");
             obj.LastBlockTic = tic;
             first = obj.ScansAcquired;
-            fwrite(obj.Fid, single(x)', "single");
-            obj.ScansAcquired = first + size(x, 1);
             if ~isempty(obj.LastPollTic) && toc(obj.LastPollTic) >= obj.AmplifierPollSeconds
-                if obj.pollAmplifier()
-                    obj.RolloverNote = "amplifier changed: " + obj.AmpKey;
-                    obj.RolloverPending = true;
-                end
+                % a Commander change happened somewhere since the last poll; split at the end of this block
+                full = toc(obj.LastFullPollTic) >= obj.AmplifierFullPollSeconds;
+                obj.pollAmplifiers(first + n, full);
             end
-            if obj.RolloverPending, obj.rollover(); end
+            obj.writeBlock(x, first);
             if ~isempty(obj.DataAvailableFcn)
                 try
                     obj.DataAvailableFcn(x, first, obj);
@@ -254,39 +269,130 @@ classdef EPAcquisition < handle
             end
         end
 
-        function changed = pollAmplifier(obj)
-            %POLLAMPLIFIER Refresh the amplifier channel's scale; true if it changed.
-            changed = false;
-            if isempty(obj.Amplifier) || ~ismethod(obj.Amplifier, "outputScales"), return; end
-            obj.LastPollTic = tic;
-            try
-                [sc, key] = obj.Amplifier.outputScales();
-                s = [sc.primary.scale sc.secondary.scale];
-                u = [sc.primary.units sc.secondary.units];
-                sig = [sc.primary.signal sc.secondary.signal];
-            catch e
-                if ~obj.AmpPollFailed
-                    warning("EPAcquisition:amp", "Amplifier poll failed (recording continues): %s", e.message);
-                    obj.AmpPollFailed = true;
-                end
-                return
+        function writeBlock(obj, x, first)
+            % Write a block, starting new files at any queued scans that fall inside it.
+            n = size(x, 1); done = 0;
+            while ~isempty(obj.RollQ) && obj.RollQ(1).scan <= first + n
+                k = min(max(obj.RollQ(1).scan - first, done), n);   % rows before the split
+                fwrite(obj.Fid, single(x(done+1:k, :))', "single");
+                obj.ScansAcquired = first + k; done = k;
+                note = obj.RollQ(1).note; obj.RollQ(1) = [];
+                obj.rollover(note);
             end
-            obj.AmpPollFailed = false;
-            if key ~= obj.AmpKey
-                changed = obj.AmpKey ~= "";      % first poll is not a change
-                obj.AmpKey = key; obj.AmpScale = s; obj.AmpUnits = u; obj.AmpSignal = sig;
-                if changed
-                    obj.writeEvent(obj.ScansAcquired, "amplifier", key, ...
-                        struct("scale", s, "units", u, "signal", sig));
+            fwrite(obj.Fid, single(x(done+1:n, :))', "single");
+            obj.ScansAcquired = first + n;
+        end
+
+        function queueRollover(obj, scan, note)
+            scan = max(scan, obj.ScansAcquired);
+            q = obj.RollQ;
+            q(end+1) = struct("scan", scan, "note", note);
+            [~, i] = sort([q.scan]);
+            obj.RollQ = q(i);
+        end
+
+        %% amplifiers
+        function setupAmplifiers(obj)
+            obj.Amps = struct([]); obj.AmpPollFailed = false;
+            obj.LastPollTic = []; obj.LastFullPollTic = [];
+            amps = obj.Amplifier;
+            if isempty(amps), return; end
+            cfg = rigConfig();
+            for k = 1:numel(amps)
+                a = amps(k);
+                ai = [NaN NaN];
+                if isprop(a, "Channel")
+                    j = find([cfg.amp.channel] == a.Channel, 1);
+                    if ~isempty(j), ai = [cfg.amp(j).aiPrimary cfg.amp(j).aiSecondary]; end
+                end
+                if numel(obj.AmplifierAI) >= k, ai(1) = obj.AmplifierAI(k); end
+                if numel(obj.AmplifierSecondaryAI) >= k, ai(2) = obj.AmplifierSecondaryAI(k); end
+                s = struct("ai", ai, "state", struct(), "scale", [NaN NaN], ...
+                    "units", ["" ""], "signal", ["" ""], "tracked", ismethod(a, "recordingState"));
+                if isempty(obj.Amps), obj.Amps = s; else, obj.Amps(k) = s; end
+                if s.tracked
+                    obj.readAmp(k);
+                    obj.AmpListeners{end+1} = addlistener(a, "SettingsChanged", ...
+                        @(~, ~) obj.onAmpChanged(k));
+                end
+            end
+            obj.LastPollTic = tic; obj.LastFullPollTic = tic;
+        end
+
+        function changes = readAmp(obj, k)
+            % Re-read amplifier k in full; return the settings that differ from last time.
+            a = obj.Amplifier(k);
+            st = a.getAll();
+            try, st.feedbackOhms = a.getFeedbackResistor(); catch, st.feedbackOhms = NaN; end
+            changes = diffStates(obj.Amps(k).state, st);
+            obj.Amps(k).state = st;
+            sc = a.outputScales();
+            obj.Amps(k).scale = [sc.primary.scale sc.secondary.scale];
+            obj.Amps(k).units = [sc.primary.units sc.secondary.units];
+            obj.Amps(k).signal = [sc.primary.signal sc.secondary.signal];
+        end
+
+        function onAmpChanged(obj, k)
+            % A change made through this program: record it at the current scan.
+            if ~obj.IsRunning, return; end
+            try
+                obj.handleChanges(k, obj.readAmp(k), obj.currentScanEstimate(), "interface");
+            catch e
+                warning("EPAcquisition:amp", "Amplifier read failed (recording continues): %s", e.message);
+            end
+        end
+
+        function pollAmplifiers(obj, scan, full)
+            % Find changes made in Commander (or on the amplifier itself).
+            obj.LastPollTic = tic;
+            if full, obj.LastFullPollTic = tic; end
+            for k = 1:numel(obj.Amps)
+                if ~obj.Amps(k).tracked, continue; end
+                try
+                    a = obj.Amplifier(k);
+                    if ~full
+                        % cheap check of the settings that matter for the data
+                        rec = a.recordingState();
+                        if isempty(diffStates(obj.Amps(k).state, rec)), continue; end
+                    end
+                    obj.handleChanges(k, obj.readAmp(k), scan, "commander");
+                    obj.AmpPollFailed = false;
+                catch e
+                    if ~obj.AmpPollFailed
+                        warning("EPAcquisition:amp", "Amplifier poll failed (recording continues): %s", e.message);
+                        obj.AmpPollFailed = true;
+                    end
                 end
             end
         end
 
-        function rollover(obj)
-            obj.RolloverPending = false;
-            obj.closeFile();
-            obj.openFile(obj.RolloverNote);
-            obj.writeEvent(obj.ScansAcquired, "newfile", obj.RolloverNote, struct());
+        function handleChanges(obj, k, changes, scan, source)
+            if isempty(changes), return; end
+            a = obj.Amplifier(k);
+            ch = a.Channel;
+            parts = arrayfun(@(c) c.name + " " + fmt(c.old) + " -> " + fmt(c.new), changes);
+            label = sprintf("ch%d %s", ch, strjoin(parts, "; "));
+            details = struct("channel", ch, "source", source, "changes", changes, ...
+                "scale", obj.Amps(k).scale, "units", obj.Amps(k).units, "signal", obj.Amps(k).signal);
+            obj.writeEvent(scan, "amplifier", label, details);
+            names = [changes.name];
+            if any(ismember(names, ["mode", "feedbackOhms", MultiClamp700B.RecordingSettings]))
+                obj.queueRollover(scan, "amplifier changed (" + source + "): " + label);
+            end
+            obj.say("Amplifier %s at scan %d (%s)", label, scan, source);
+        end
+
+        %% files
+        function rollover(obj, note)
+            if obj.ScansAcquired == obj.FileFirstScan
+                % nothing written yet (two changes at one scan): just refresh this file's header
+                obj.FileNote = strjoin([obj.FileNote note], " | ");
+                obj.writeMeta(obj.FileNote, false);
+            else
+                obj.closeFile();
+                obj.openFile(note);
+            end
+            obj.writeEvent(obj.ScansAcquired, "newfile", note, struct());
             obj.say("New file at scan %d -> %s", obj.ScansAcquired, obj.CurrentFile);
         end
 
@@ -298,6 +404,7 @@ classdef EPAcquisition < handle
             if obj.Fid < 0, error("EPAcquisition:open", "Cannot open %s", obj.CurrentFile); end
             obj.FileFirstScan = obj.ScansAcquired;
             obj.FileStart = datetime("now", "Format", "yyyy-MM-dd HH:mm:ss.SSS");
+            obj.FileNote = note;
             obj.writeMeta(note, false);
         end
 
@@ -341,30 +448,37 @@ classdef EPAcquisition < handle
             m.nScans = [];                             % filled when the file closes; until then use file size
             m.complete = false;
             m.channels = obj.channelInfo();
-            m.amplifier = [];
-            if ~isempty(obj.Amplifier)
+            m.amplifier = [];                          % first amplifier (kept for single-channel readers)
+            m.amplifiers = {};                         % every amplifier, in Amplifier order
+            for k = 1:numel(obj.Amplifier)
                 try
-                    m.amplifier = obj.Amplifier.getState();
+                    s = obj.Amplifier(k).getState();
                 catch e
-                    m.amplifier = struct("error", e.message);
+                    s = struct("error", e.message);
                 end
+                m.amplifiers{k} = s;
             end
+            if ~isempty(m.amplifiers), m.amplifier = m.amplifiers{1}; end
         end
 
         function c = channelInfo(obj)
             nAI = numel(obj.AIChannels);
-            c = struct("name", {}, "type", {}, "source", {}, "scale", {}, "units", {}, "range", {}, "signal", {});
-            ampAI = [obj.AmplifierAI obj.AmplifierSecondaryAI];
+            c = struct("name", {}, "type", {}, "source", {}, "scale", {}, "units", {}, ...
+                "range", {}, "signal", {}, "amplifierChannel", {});
             for k = 1:nAI
                 scale = pick(obj.AIScale, k, 1);
                 units = pick(obj.AIUnits, k, "V");
-                signal = "";
-                j = find(ampAI == obj.AIChannels(k), 1);
-                if ~isempty(j) && ~isnan(obj.AmpScale(j))
-                    % from the amplifier's live state
-                    scale = obj.AmpScale(j); units = obj.AmpUnits(j);
-                    signal = ["primary " "secondary "] + obj.AmpSignal(j);
-                    signal = signal(j);
+                signal = ""; ampCh = 0;
+                for j = 1:numel(obj.Amps)
+                    w = find(obj.Amps(j).ai == obj.AIChannels(k), 1);
+                    if ~isempty(w) && ~isnan(obj.Amps(j).scale(w))
+                        % from the amplifier's live state
+                        scale = obj.Amps(j).scale(w); units = obj.Amps(j).units(w);
+                        signal = ["primary " "secondary "] + obj.Amps(j).signal(w);
+                        signal = signal(w);
+                        ampCh = obj.Amplifier(j).Channel;
+                        break
+                    end
                 end
                 c(end+1) = struct( ...
                     "name", pick(obj.AINames, k, "ai" + obj.AIChannels(k)), ...
@@ -373,7 +487,8 @@ classdef EPAcquisition < handle
                     "scale", scale, ...
                     "units", units, ...
                     "range", obj.AIRange, ...
-                    "signal", signal); %#ok<AGROW>
+                    "signal", signal, ...
+                    "amplifierChannel", ampCh); %#ok<AGROW>
             end
             chans = obj.Daq.Channels;
             for k = nAI+1:numel(chans)
@@ -382,7 +497,8 @@ classdef EPAcquisition < handle
                     "name", pick(obj.DINames, j, string(chans(k).ID)), ...
                     "type", "digital", ...
                     "source", obj.Device + "/" + string(chans(k).ID), ...
-                    "scale", 1, "units", "", "range", [0 1], "signal", ""); %#ok<AGROW>
+                    "scale", 1, "units", "", "range", [0 1], "signal", "", ...
+                    "amplifierChannel", 0); %#ok<AGROW>
             end
         end
 
@@ -401,4 +517,33 @@ end
 
 function v = pick(arr, k, default)
     if numel(arr) >= k, v = arr(k); else, v = default; end
+end
+
+function ch = diffStates(old, new)
+    % Settings whose value differs: struct array name/old/new. Only settings
+    % present in both are compared (Commander keeps per-mode settings, so a
+    % mode change shows as "mode" plus whatever shared settings changed; new
+    % may also be a partial read such as recordingState()).
+    ch = struct("name", {}, "old", {}, "new", {});
+    if isempty(fieldnames(old)), return; end
+    % The SDK reads ZapDuration and BuzzDuration back as garbage (~1e-41) in
+    % alternate modes, so they are not tracked.
+    skip = ["ZapDuration", "BuzzDuration"];
+    for n = string(fieldnames(new))'
+        if ~isfield(old, n) || any(n == skip), continue; end
+        o = old.(n); v = new.(n);
+        if isequaln(o, v), continue; end
+        if isnumeric(o) && isnumeric(v) && isscalar(o) && isscalar(v) && abs(o - v) <= 1e-3 * max(abs(o), abs(v))
+            continue                                  % read-back jitter (e.g. holding -19.99 vs -20 mV)
+        end
+        ch(end+1) = struct("name", n, "old", o, "new", v); %#ok<AGROW>
+    end
+end
+
+function s = fmt(v)
+    if isempty(v), s = "-";
+    elseif islogical(v), s = string(v);
+    elseif isnumeric(v), s = string(sprintf("%.6g", v));
+    else, s = string(v);
+    end
 end

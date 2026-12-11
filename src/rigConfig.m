@@ -1,12 +1,28 @@
 function c = rigConfig()
-%RIGCONFIG Hardware identity and wiring for this rig. Edit here, not in the classes.
+%RIGCONFIG Wiring of this rig. Edit here when cables move.
+%
+%   c.amp(k) describes MultiClamp channel k: which AI records its primary and
+%   secondary outputs and which AO drives its external command. NaN / "" =
+%   not wired (or not yet verified), and that output is not recorded.
+
 c.niSerial = "2A4ABE9";          % NI USB-6453 that the amplifier is wired to (was Dev1)
 c.ampSerial = "00106611";        % MultiClamp 700B
+
+c.amp(1) = struct("channel", 1, ...
+    "aiPrimary", 0, ...          % AI0 <- primary output (verified 2026-12-11)
+    "aiSecondary", 1, ...        % AI1 <- secondary output (verified 2026-12-11)
+    "aoCommand", "ao0", ...      % AO0 -> external command
+    "vcCmdSensitivity", 0.020);  % 20 mV/V, measured; not readable via SDK
+c.amp(2) = struct("channel", 2, ...
+    "aiPrimary", NaN, ...        % hooked up 2026-12-11; inputs not yet verified
+    "aiSecondary", NaN, ...      % (Commander does not expose channel 2 yet)
+    "aoCommand", "", ...
+    "vcCmdSensitivity", NaN);
+
+% single-channel names kept for existing callers (channel 1)
 c.ampChannel = 1;
-c.aiCurrent = 0;                 % AI0 <- MultiClamp primary output
-c.aiSecondary = 1;               % AI1 <- MultiClamp secondary output (found 2026-12-11)
-c.aoCommand = "ao0";             % AO0 -> MultiClamp external command
-% VC external command sensitivity (amplifier volts per AO volt). Set in Commander and NOT
-% readable through the SDK; 20 mV/V measured on 2026-12-11 against Commander's Vm meter.
-c.vcCmdSensitivity = 0.020;
+c.aiCurrent = c.amp(1).aiPrimary;
+c.aiSecondary = c.amp(1).aiSecondary;
+c.aoCommand = c.amp(1).aoCommand;
+c.vcCmdSensitivity = c.amp(1).vcCmdSensitivity;
 end

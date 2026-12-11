@@ -56,6 +56,46 @@ ev = readEPEvents("...\ep_20261210_101500_events.jsonl");
 - The toolbox delivers whole blocks (`BlockSeconds`, default 0.1 s); on `stop()` up to
   one block of the latest data is not delivered. Recording is gap-free while running.
 
+## Controlling the amplifier
+
+Run the MultiClamp from this program rather than from Commander: open the control panel and give the
+same amplifier objects to the recording.
+
+```matlab
+amps = openRigAmplifiers();          % every MultiClamp channel in rigConfig that Commander exposes
+p = MultiClampPanel(amps);           % control window, one column per channel
+acq = EPAcquisition(SaveDir="D:\data\cell1", AIChannels=0:1, Amplifier=amps);
+acq.start();
+```
+
+The panel covers mode (VC / I=0 / IC), holding, seal test, pipette offset, VC compensation (fast
+and slow capacitance, whole cell, Rs compensation), IC bridge balance and capacitance
+neutralization, both outputs' signal, gain, low-pass and AC coupling, the Auto buttons, Pulse and
+Zap, with live Vm/Im meters and the feedback resistor. It re-reads the amplifier every 0.5 s,
+so it also shows changes made in Commander. Values the amplifier does not accept snap to the
+nearest it does (for example a 5 kHz low-pass becomes 6 kHz). The panel always shows what the
+amplifier reports.
+
+![MultiClamp control panel](docs/multiclamp_panel.png)
+
+### What the recording keeps track of
+
+Every amplifier change is logged as an `amplifier` event in `<session>_events.jsonl`. Its
+`details` hold the channel, the `source` and each changed setting with its old and new value.
+
+| Change made... | Found | Logged at |
+|---|---|---|
+| in this program (panel, `mc.set`, `mc.run`, ...) | immediately (`SettingsChanged` event) | the scan it was made, to a few ms |
+| in Commander or on the amplifier | by polling: signal, gain, filters, mode and Rf every block (0.1 s); everything else every 1 s | the block it was found in (up to 0.1 s late) |
+
+A change to anything that alters what a recorded output means starts a new file at that scan:
+mode, output signal, gain, low-pass or high-pass filter, or feedback resistor. Each file
+therefore has one scale and one filter setting, and its `.json` holds the full amplifier
+state (`amplifier` for the first channel, `amplifiers` for all of them). Other changes, such as
+holding or compensation, are logged as events and don't start a new file. Changes made in
+Commander can leave up to 0.1 s of mis-scaled data before the split. That's one reason to
+change settings here.
+
 ## MultiClamp 700B
 
 `MultiClamp700B` wraps Molecular Devices' `AxMultiClampMsg.dll` through a small .NET bridge
@@ -78,12 +118,11 @@ s = mc.getAll();  ...  mc.restore(s);         % snapshot and put back (per mode)
 acq.Amplifier = mc;    % AI0 scaled automatically; settings saved in each file's .json
 ```
 
-Recording with `acq.Amplifier = mc` scales AI0 (primary output) and AI1 (secondary output)
-from the amplifier's live state. Currents are saved in pA and potentials in mV, and each
-channel's `signal` field in the metadata names what it carried. The amplifier is polled every second. When
-mode, output signal, gain or feedback resistor changes, an `amplifier` event is logged and
-a new file starts, so each file has one scale. A change made in Commander can mis-scale up
-to one poll interval before the new file.
+Recording with `acq.Amplifier = mc` (or an array of channels) scales each channel's primary
+and secondary output AIs (from `rigConfig`) using the amplifier's live state. Currents are
+saved in pA and potentials in mV. Each channel's metadata records what it carried in
+`signal` and which amplifier channel it came from in `amplifierChannel`. See
+"What the recording keeps track of" above.
 
 Verified on the model cell (`tests/testMultiClampControl`, 48 checks, settings restored
 afterwards): every setting writes and reads back, and holding, signal selection and gain
@@ -96,15 +135,21 @@ have the expected effect on AI0/AI1. Scales, all multiplied by the output gain: 
 - In IC, the primary output's current signals ("Im", "Icmd") did not reliably follow injected
   holding current, so they are saved unscaled. Record IC current on the secondary output ("Im").
 - The auto functions can take more than 3 s, so `run("Auto...")` allows 15 s.
-- Commander reports channel 2 as not open. Only channel 1 is in use.
+- `ZapDuration` and `BuzzDuration` read back as garbage (~1e-41) in alternate modes, so the
+  recording does not track them.
+- The meters lag a setting change by about 0.5 s.
+- Channel 2 is cabled, but Commander shows only the Channel 1 panel and reports channel 2 as
+  "not open" to the SDK. Its AI/AO wiring in `rigConfig` is unset until it can be verified;
+  `openRigAmplifiers()` skips it with a warning.
 
 ## Rig configuration
 
 `src/rigConfig.m` holds the hardware identity and wiring. The classes find the NI board by
 **serial number** (`2A4ABE9`, currently `Dev1`) with `findNIDevice`, so adding a second board
-cannot redirect acquisition or outputs to it. The MultiClamp is on AI0 (primary output),
-AI1 (secondary output) and AO0 (external command, 20 mV/V; this Commander setting is not readable
-through the SDK, so it lives in `rigConfig`).
+cannot redirect acquisition or outputs to it. `c.amp(k)` gives each MultiClamp channel's
+wiring. Channel 1 is on AI0 (primary output), AI1 (secondary output) and AO0 (external
+command, 20 mV/V). The command sensitivity is a Commander setting that the SDK can't read,
+so it is stored in `rigConfig`.
 
 ## Cell parameters
 
@@ -125,5 +170,6 @@ testAcquisitionHardware   % 3 AI + 3 DI, 4 s, mid-run rollover; checks no scans 
 testStimulatorHardware    % 0 V launches during recording; drives nothing
 % MODEL CELL ONLY (they change amplifier settings and put them back):
 testMultiClampControl     % every setting, holding/signal/gain effects, auto functions, IC
-testAmplifierScaling      % gain change mid-recording -> new file with new scale
+testAmplifierScaling      % gain/filter changes, ours and "Commander's", mid-recording -> new files, events
+testMultiClampPanel       % drives the control window while recording; saves a screenshot
 ```
