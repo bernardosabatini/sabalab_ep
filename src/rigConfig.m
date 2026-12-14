@@ -7,17 +7,20 @@ function c = rigConfig()
 
 c.niSerial = "2A4ABE9";          % NI USB-6453 that the amplifier is wired to (was Dev1)
 c.ampSerial = "00106611";        % MultiClamp 700B
+c.dataDir = "C:\data\sabalab_ep";  % default save folder for EPRig
 
 c.amp(1) = struct("channel", 1, ...
     "aiPrimary", 0, ...          % AI0 <- primary output (verified 2026-12-11)
     "aiSecondary", 1, ...        % AI1 <- secondary output (verified 2026-12-11)
     "aoCommand", "ao0", ...      % AO0 -> external command
-    "vcCmdSensitivity", 0.020);  % 20 mV/V, measured; not readable via SDK
+    "vcCmdSensitivity", 0.020, ...  % 20 mV/V, measured; not readable via SDK
+    "icCmdSensitivity", 400e-12);   % 400 pA/V, from Commander's telegraph
 c.amp(2) = struct("channel", 2, ...
     "aiPrimary", 2, ...          % AI2 <- primary output (verified 2026-12-14 by its gain)
     "aiSecondary", 3, ...        % AI3 <- secondary output (verified 2026-12-14; read single-ended, below)
     "aoCommand", "ao1", ...      % AO1 -> external command (verified 2026-12-14, measureCell)
-    "vcCmdSensitivity", 0.020);  % 20 mV/V, from Commander's telegraph
+    "vcCmdSensitivity", 0.020, ...  % 20 mV/V, from Commander's telegraph
+    "icCmdSensitivity", 400e-12);   % 400 pA/V, from Commander's telegraph
 
 % Terminal configuration of AIs that are not read differentially. Each AIn
 % pairs with AI(n+8) as its negative input; if that one is not connected the

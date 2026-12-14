@@ -85,6 +85,10 @@ classdef EPAcquisition < handle
         FileIndex (1,1) double = 0
         SessionStart datetime = NaT
         LastError = []
+        % Channel list (name, scale, units, signal, ...) of each file, with the
+        % absolute scan it starts at: struct array firstScan, file, channels.
+        % Lets a display scale each block with the settings it was recorded at.
+        ChannelHistory = struct("firstScan", {}, "file", {}, "channels", {})
     end
 
     properties (Access = private)
@@ -124,6 +128,7 @@ classdef EPAcquisition < handle
             obj.FileIndex = 0;
             obj.LastError = [];
             obj.HookErrorCount = 0;
+            obj.ChannelHistory = obj.ChannelHistory([]);
             obj.LastBlockTic = []; obj.StartTic = [];
             obj.RollQ = obj.RollQ([]);
             obj.SessionStart = datetime("now", "Format", "yyyy-MM-dd HH:mm:ss.SSS");
@@ -447,6 +452,12 @@ classdef EPAcquisition < handle
                 m = jsondecode(fileread(jsonFile));
             else
                 m = obj.baseMeta();
+                h = struct("firstScan", obj.FileFirstScan, "file", obj.CurrentFile, "channels", m.channels);
+                if ~isempty(obj.ChannelHistory) && obj.ChannelHistory(end).firstScan == h.firstScan
+                    obj.ChannelHistory(end) = h;       % same file, header refreshed
+                else
+                    obj.ChannelHistory(end+1) = h;
+                end
                 m.note = note;
             end
             if final

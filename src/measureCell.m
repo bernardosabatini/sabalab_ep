@@ -70,38 +70,15 @@ I = reshape(I, numel(cycle), opts.Repeats);
 I = mean(I, 2);
 t = (0:numel(cycle)-1)' / fs;
 
-base = mean(I(round(nPre*0.2):nPre));
-ss = mean(I(nPre + round(nStep*0.8) : nPre + nStep));
-dI = ss - base;
-Rt = dV / dI;
-
-% transient after onset, relative to steady state
-y = I(nPre+1 : nPre+nStep) - ss;
-ty = (0:nStep-1)' / fs;
-[~, pk] = max(abs(y));
-% fit from just after the peak (amplifier filter distorts the first samples)
-i0 = pk + 2;
-iEnd = find(abs(y(i0:end)) < 0.02 * abs(y(pk)), 1) + i0 - 1;
-if isempty(iEnd) || iEnd - i0 < 4, iEnd = min(nStep, i0 + 50); end
-tf = ty(i0:iEnd); yf = y(i0:iEnd);
-cost = @(p) sum((yf - p(1) * exp(-tf / p(2))).^2);
-tau0 = max((tf(end) - tf(1)) / 3, 2 / fs);
-p = fminsearch(cost, [y(pk) * exp(ty(pk)/tau0), tau0], optimset("TolX", 1e-12, "TolFun", 1e-30, "MaxFunEvals", 4e4, "MaxIter", 2e4));
-I0 = p(1); tau = p(2);
-Rs = dV / I0;
-Rm = Rt - Rs;
-Cm = tau * (Rs + Rm) / (Rs * Rm);
-Q = sum(y) / fs;                             % charge above steady state
-Cm_Q = Q * (Rs + Rm) / (dV * Rm);
-
-r = struct("Rs_MOhm", Rs/1e6, "Rm_MOhm", Rm/1e6, "Rt_MOhm", Rt/1e6, ...
-    "Cm_pF", Cm*1e12, "Cm_charge_pF", Cm_Q*1e12, "tau_us", tau*1e6, ...
-    "Ipeak_pA", y(pk)*1e12, "I0_fit_pA", I0*1e12, "dIss_pA", dI*1e12, ...
-    "holding_pA", base*1e12, "step_mV", opts.StepmV, "repeats", opts.Repeats, ...
+a = analyzeTestPulse(I, fs, nPre, nStep, dV, "VC");
+if ~a.fitOK, warning("measureCell:fit", "No cell transient to fit: Rs, Rm and Cm are not meaningful."); end
+r = struct("Rs_MOhm", a.Rs/1e6, "Rm_MOhm", a.Rm/1e6, "Rt_MOhm", a.Rt/1e6, ...
+    "Cm_pF", a.Cm*1e12, "Cm_charge_pF", a.CmCharge*1e12, "tau_us", a.tau*1e6, ...
+    "Ipeak_pA", a.Ipeak*1e12, "I0_fit_pA", a.I0*1e12, "dIss_pA", a.dIss*1e12, ...
+    "holding_pA", a.Ihold*1e12, "step_mV", opts.StepmV, "repeats", opts.Repeats, ...
     "rate_Hz", fs, "currentScale_VperA", scale, "cmdSensitivity", sens, "device", dev);
 r.channel = mc.Channel;
-r.trace = struct("t", t, "I", I, "fitT", tf + ty(1), "fitI", p(1)*exp(-tf/p(2)) + ss);
-r.trace.fitT = (nPre + (i0:iEnd) - 1)' / fs;
+r.trace = struct("t", t, "I", I, "fitT", a.fitT, "fitI", a.fitY);
 
 if opts.Plot
     figure; plot(t*1e3, I*1e12, "k"); hold on

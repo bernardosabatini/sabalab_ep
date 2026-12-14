@@ -8,7 +8,49 @@ can be read, set and saved with the data.
 
 Developed on a USB-6453 (`Dev1`), MATLAB R2026a.
 
-## Quick start
+## The rig window
+
+```matlab
+addpath("C:\ClaudeCode\sabalab_ep\src")
+app = EPRig();                     % saves to rigConfig().dataDir (C:\data\sabalab_ep)
+```
+
+**Scope** sends a repeating test pulse on the chosen channels (`EPScope`): a 10 ms step,
+5 mV in voltage clamp or −50 pA in current clamp, added to the amplifier's holding. The
+command and the response share one hardware clock, so the pulses line up exactly. The
+last few pulses are averaged and analysed, with the same analysis as `measureCell`
+(`analyzeTestPulse`):
+
+- **Voltage clamp**: Rt (the pipette resistance in the bath, then the seal) and the
+  holding current. Once in a cell it adds Rs, Rm, Cm and tau from the fitted transient
+  (red).
+- **Current clamp**: input resistance, tau, Cm and resting potential.
+- Below each trace, Rt over time on a log axis, to follow the seal forming. **Clear trend**
+  starts it again.
+
+Step size and averaging apply within about 1 s. Changing a channel or the step length
+restarts the pulse. Mode, gain and command sensitivity follow the amplifier (Commander's
+telegraphs).
+
+![scope](docs/rig_scope.png)
+
+**Record** records the chosen inputs continuously to disk (`EPAcquisition`) and shows a
+chart-recorder display (`EPChart`). It scrolls the last *Window* seconds as a min/max
+envelope, so no spike is lost to thinning, in pA / mV from the amplifier's live settings.
+It also offers:
+
+- **New file**: starts a new file with no gap in the data.
+- **Notes**: type and press Enter, or **Mark**; each is logged at its scan and drawn
+  on the chart.
+- New files, including those an amplifier change starts, are marked in grey.
+
+The board runs one analog input task at a time, so starting a recording stops the scope,
+and the scope can't start while recording. **Amplifier...** opens `MultiClampPanel` on the
+same amplifier objects, so changes made there are logged in the recording.
+
+![record](docs/rig_record.png)
+
+## Quick start (scripting)
 
 ```matlab
 addpath("C:\ClaudeCode\sabalab_ep\src")
@@ -206,6 +248,8 @@ testStimulatorHardware    % 0 V launches during recording; drives nothing
 testMultiClampControl     % every setting, holding/signal/gain effects, auto functions, IC
 testAmplifierScaling      % gain/filter changes, ours and "Commander's", mid-recording -> new files, events
 testMultiClampPanel       % drives the control window while recording; saves a screenshot
+% MODEL CELLS ONLY (drive the command AOs; settings unchanged):
+testRigWindow             % scope on both channels (model-cell values), then record: note, new file, chart
 % BOTH CHANNELS, any headstage (changes output gains only):
 testMultiClampChannels    % two channels in one session; ch2 on AI2/AI3; 4-AI recording;
                           % channel 2 change found by telegraph

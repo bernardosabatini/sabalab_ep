@@ -1,0 +1,456 @@
+classdef EPRig < handle
+    %EPRIG Main rig window: Scope (test pulses) and Record (continuous, chart recorder).
+    %
+    %   app = EPRig();                       % opens the amplifiers from rigConfig
+    %   app = EPRig(SaveDir="D:\data\cell1");
+    %
+    %   Scope tab: a repeating test pulse on the chosen channels (EPScope), with
+    %   the averaged response, the fitted transient and live readouts. In voltage
+    %   clamp: Rt (pipette resistance in the bath, seal resistance on contact),
+    %   then Rs, Rm, Cm and holding current once in a cell. In current clamp:
+    %   input resistance, tau, Cm and resting potential. Below each trace, Rt
+    %   over time on a log axis, to follow the seal forming. Pulse size applies
+    %   at once; channel or length changes restart the pulse.
+    %
+    %   Record tab: continuous acquisition of the chosen inputs to disk
+    %   (EPAcquisition) with a scrolling chart of the last few seconds, in pA /
+    %   mV from the amplifier's live settings. New file, notes (marked on the
+    %   chart and logged against the scan) and amplifier changes are recorded.
+    %
+    %   The board has one analog input task at a time, so the scope stops when
+    %   recording starts, and the scope cannot start while recording.
+    %   "Amplifier..." opens MultiClampPanel on the same amplifier objects, so
+    %   changes made there are logged in the recording.
+
+    properties (SetAccess = private)
+        Figure = []
+        Amplifiers = MultiClamp700B.empty
+        Scope = []
+        Acq = []
+        Chart = []
+        Panel = []
+    end
+
+    properties (Access = private)
+        UI = struct()
+        Timer = []
+        OwnsAmps = false
+        Wiring = struct([])          % recordable inputs: label, ai, amp channel
+        LastScopeDraw = []
+    end
+
+    methods
+        function obj = EPRig(opts)
+            arguments
+                opts.Amplifiers = []
+                opts.SaveDir (1,1) string = rigConfig().dataDir
+                opts.Visible (1,1) logical = true
+            end
+            amps = opts.Amplifiers;
+            if isempty(amps), amps = openRigAmplifiers(); obj.OwnsAmps = true; end
+            obj.Amplifiers = amps;
+            obj.Scope = EPScope(amps);
+            obj.Scope.UpdateFcn = @(s, r) obj.onScope(r);
+            obj.Acq = EPAcquisition(SaveDir=opts.SaveDir, Amplifier=amps, Verbose=false);
+            obj.build(opts.Visible);
+            obj.Timer = timer(ExecutionMode="fixedSpacing", Period=0.5, BusyMode="drop", ...
+                TimerFcn=@(~, ~) obj.tick(), Name="EPRig");
+            start(obj.Timer);
+        end
+
+        function startScope(obj)
+            if obj.Acq.IsRunning
+                obj.status("Recording: stop it before using the scope.", true);
+                obj.UI.scopeRun.Value = false; return
+            end
+            chans = obj.scopeChannels();
+            if isempty(chans)
+                obj.status("Choose a channel for the scope.", true);
+                obj.UI.scopeRun.Value = false; return
+            end
+            obj.Scope.stop();
+            obj.Scope = EPScope(obj.Amplifiers(chans), PulseVCmV=obj.UI.vcStep.Value, ...
+                PulseICpA=obj.UI.icStep.Value, PulseMs=obj.UI.pulseMs.Value, Averages=obj.UI.avg.Value);
+            obj.Scope.UpdateFcn = @(s, r) obj.onScope(r);
+            obj.layoutScope(chans);
+            try
+                obj.Scope.start();
+            catch e
+                obj.status("Scope: " + e.message, true);
+                obj.UI.scopeRun.Value = false; return
+            end
+            obj.UI.scopeRun.Value = true; obj.UI.scopeRun.Text = "Stop";
+            obj.status(sprintf("Scope running: channel %s", strjoin(string(chans), " + ")));
+        end
+
+        function stopScope(obj)
+            obj.Scope.stop();
+            obj.UI.scopeRun.Value = false; obj.UI.scopeRun.Text = "Start";
+        end
+
+        function startRecording(obj)
+            if obj.Acq.IsRunning, return; end
+            if obj.Scope.IsRunning, obj.stopScope(); end
+            [ais, names] = obj.recordInputs();
+            if isempty(ais) && obj.UI.di.Value == ""
+                obj.status("Choose at least one input to record.", true);
+                obj.UI.recRun.Value = false; return
+            end
+            a = obj.Acq;
+            a.SaveDir = obj.UI.saveDir.Value;
+            a.BaseName = obj.UI.baseName.Value;
+            a.Rate = str2double(obj.UI.rate.Value);
+            a.AIChannels = ais; a.AINames = names;
+            di = strtrim(string(obj.UI.di.Value));
+            if di == "", a.DILines = string.empty; a.DINames = string.empty;
+            else, a.DILines = split(di, [",", " "])'; a.DILines(a.DILines == "") = []; a.DINames = string.empty;
+            end
+            if isempty(obj.Chart)
+                obj.Chart = EPChart(obj.UI.chartPanel, WindowSeconds=obj.UI.window.Value);
+            end
+            obj.Chart.WindowSeconds = obj.UI.window.Value;
+            a.DataAvailableFcn = @(x, first, acq) obj.Chart.addBlock(x, first, acq);
+            try
+                a.start();
+            catch e
+                obj.status("Record: " + e.message, true);
+                obj.UI.recRun.Value = false; return
+            end
+            obj.UI.recRun.Value = true; obj.UI.recRun.Text = "Stop recording";
+            obj.UI.recRun.BackgroundColor = [0.85 0.2 0.2];
+            obj.setRecordControls(false);
+            obj.status("Recording to " + a.SaveDir);
+        end
+
+        function stopRecording(obj)
+            if obj.Acq.IsRunning, obj.Acq.stop(); end
+            obj.UI.recRun.Value = false; obj.UI.recRun.Text = "Record";
+            obj.UI.recRun.BackgroundColor = [0.96 0.96 0.96];
+            obj.setRecordControls(true);
+            obj.status(sprintf("Stopped: %d scans (%.1f s) in %d file(s).", obj.Acq.ScansAcquired, ...
+                obj.Acq.ScansAcquired / obj.Acq.Rate, obj.Acq.FileIndex));
+        end
+
+        function addNote(obj, text)
+            if nargin < 2, text = string(obj.UI.note.Value); end
+            if ~obj.Acq.IsRunning || text == "", return; end
+            scan = obj.Acq.currentScanEstimate();
+            obj.Acq.writeEvent(scan, "note", text, struct());
+            if ~isempty(obj.Chart), obj.Chart.mark(scan, text, "note"); end
+            obj.UI.note.Value = "";
+            obj.status(sprintf("Note at %.2f s: %s", scan / obj.Acq.Rate, text));
+        end
+
+        function openAmplifierPanel(obj)
+            if ~isempty(obj.Panel) && isvalid(obj.Panel) && isvalid(obj.Panel.Figure)
+                figure(obj.Panel.Figure); return
+            end
+            obj.Panel = MultiClampPanel(obj.Amplifiers);
+        end
+
+        function u = controls(obj)
+            %CONTROLS The window's controls, for scripting and tests.
+            u = obj.UI;
+        end
+
+        function close(obj)
+            delete(obj);
+        end
+
+        function delete(obj)
+            if ~isempty(obj.Timer) && isvalid(obj.Timer), stop(obj.Timer); delete(obj.Timer); end
+            try, obj.Scope.stop(); catch, end
+            try, if obj.Acq.IsRunning, obj.Acq.stop(); end, catch, end
+            if ~isempty(obj.Panel) && isvalid(obj.Panel), delete(obj.Panel); end
+            if ~isempty(obj.Figure) && isvalid(obj.Figure)
+                obj.Figure.CloseRequestFcn = ""; delete(obj.Figure);
+            end
+            if obj.OwnsAmps, delete(obj.Amplifiers); end
+        end
+    end
+
+    methods (Access = private)
+        %% layout
+        function build(obj, visible)
+            f = uifigure(Name="sabalab_ep", Position=[60 60 1280 820], Visible=visible);
+            f.CloseRequestFcn = @(~, ~) delete(obj);
+            obj.Figure = f;
+            g = uigridlayout(f, [3 1], RowHeight={30, "1x", 22}, Padding=[6 6 6 4], RowSpacing=4);
+            top = uigridlayout(g, [1 4], ColumnWidth={120, "1x", 200, 120}, Padding=[0 0 0 0]);
+            uilabel(top, Text="sabalab_ep", FontWeight="bold", FontSize=14);
+            obj.UI.ampInfo = uilabel(top, Text="", FontColor=[0.3 0.3 0.3]);
+            obj.UI.recInfo = uilabel(top, Text="", HorizontalAlignment="right", FontWeight="bold");
+            uibutton(top, Text="Amplifier...", ButtonPushedFcn=@(~, ~) obj.openAmplifierPanel());
+            tg = uitabgroup(g);
+            obj.UI.tabs = tg;
+            obj.UI.scopeTab = uitab(tg, Title="Scope");
+            obj.UI.recordTab = uitab(tg, Title="Record");
+            tg.SelectionChangedFcn = @(~, e) obj.onTab(e.NewValue);
+            obj.UI.status = uilabel(g, Text="", FontColor=[0.3 0.3 0.3]);
+            obj.buildScope(obj.UI.scopeTab);
+            obj.buildRecord(obj.UI.recordTab);
+        end
+
+        function buildScope(obj, tab)
+            g = uigridlayout(tab, [1 2], ColumnWidth={210, "1x"}, Padding=[6 6 6 6]);
+            c = uigridlayout(g, [14 2], RowHeight=repmat({24}, 1, 14), ColumnWidth={"1x", 70}, RowSpacing=6);
+            lab = uilabel(c, Text="Channels", FontWeight="bold"); lab.Layout.Column = [1 2];
+            obj.UI.scopeCh = gobjects(1, numel(obj.Amplifiers));
+            for k = 1:numel(obj.Amplifiers)
+                cb = uicheckbox(c, Text=sprintf("Channel %d", obj.Amplifiers(k).Channel), Value=true, ...
+                    ValueChangedFcn=@(~, ~) obj.restartScope());
+                cb.Layout.Column = [1 2];
+                obj.UI.scopeCh(k) = cb;
+            end
+            lab = uilabel(c, Text="Test pulse", FontWeight="bold"); lab.Layout.Column = [1 2];
+            uilabel(c, Text="VC step (mV)");
+            obj.UI.vcStep = uispinner(c, Value=5, Limits=[-100 100], Step=1, ...
+                ValueChangedFcn=@(s, ~) obj.setScope("PulseVCmV", s.Value));
+            uilabel(c, Text="IC step (pA)");
+            obj.UI.icStep = uispinner(c, Value=-50, Limits=[-2000 2000], Step=10, ...
+                ValueChangedFcn=@(s, ~) obj.setScope("PulseICpA", s.Value));
+            uilabel(c, Text="Step length (ms)");
+            obj.UI.pulseMs = uispinner(c, Value=10, Limits=[1 500], Step=1, ...
+                ValueChangedFcn=@(~, ~) obj.restartScope());
+            uilabel(c, Text="Average (pulses)");
+            obj.UI.avg = uispinner(c, Value=4, Limits=[1 100], Step=1, RoundFractionalValues="on", ...
+                ValueChangedFcn=@(s, ~) obj.setScope("Averages", s.Value));
+            obj.UI.scopeRun = uibutton(c, "state", Text="Start", FontWeight="bold", ...
+                ValueChangedFcn=@(s, ~) obj.toggleScope(s.Value));
+            obj.UI.scopeRun.Layout.Column = [1 2];
+            b = uibutton(c, Text="Clear trend", ButtonPushedFcn=@(~, ~) obj.clearTrend());
+            b.Layout.Column = [1 2];
+            obj.UI.scopeArea = uigridlayout(g, [3 1], Padding=[0 0 0 0]);
+            obj.layoutScope(1:numel(obj.Amplifiers));
+        end
+
+        function layoutScope(obj, chans)
+            area = obj.UI.scopeArea;
+            delete(area.Children);
+            n = numel(chans);
+            area.ColumnWidth = repmat({"1x"}, 1, n);
+            area.RowHeight = {"1x", 64, 170};
+            obj.UI.scope = struct("channel", {}, "ax", {}, "trace", {}, "fit", {}, "read", {}, "trendAx", {}, "trend", {});
+            for j = 1:n
+                ch = obj.Amplifiers(chans(j)).Channel;
+                ax = uiaxes(area); ax.Layout.Row = 1; ax.Layout.Column = j;
+                title(ax, sprintf("Channel %d", ch)); xlabel(ax, "ms");
+                ax.XGrid = "on"; ax.YGrid = "on"; ax.Box = "on";
+                disableDefaultInteractivity(ax);
+                tr = line(ax, NaN, NaN, Color=[0 0 0]);
+                ft = line(ax, NaN, NaN, Color=[0.85 0.2 0.2], LineWidth=1.5);
+                rd = uilabel(area, Text="", FontSize=15, FontName="Consolas", VerticalAlignment="top", WordWrap="on");
+                rd.Layout.Row = 2; rd.Layout.Column = j;
+                tax = uiaxes(area); tax.Layout.Row = 3; tax.Layout.Column = j;
+                tax.YScale = "log"; tax.XGrid = "on"; tax.YGrid = "on"; tax.Box = "on";
+                ylabel(tax, "Rt (MΩ)"); xlabel(tax, "s");
+                disableDefaultInteractivity(tax);
+                tl = line(tax, NaN, NaN, Color=[0 0.45 0.74], Marker=".", LineStyle="-");
+                obj.UI.scope(j) = struct("channel", ch, "ax", ax, "trace", tr, "fit", ft, ...
+                    "read", rd, "trendAx", tax, "trend", tl);
+            end
+        end
+
+        function buildRecord(obj, tab)
+            g = uigridlayout(tab, [1 2], ColumnWidth={250, "1x"}, Padding=[6 6 6 6]);
+            cfg = rigConfig();
+            w = struct("label", {}, "ai", {}, "name", {});
+            for a = cfg.amp
+                if ~isnan(a.aiPrimary), w(end+1) = struct("label", sprintf("Ch%d primary (AI%d)", a.channel, a.aiPrimary), ...
+                        "ai", a.aiPrimary, "name", sprintf("ch%d_primary", a.channel)); end %#ok<AGROW>
+                if ~isnan(a.aiSecondary), w(end+1) = struct("label", sprintf("Ch%d secondary (AI%d)", a.channel, a.aiSecondary), ...
+                        "ai", a.aiSecondary, "name", sprintf("ch%d_secondary", a.channel)); end %#ok<AGROW>
+            end
+            obj.Wiring = w;
+            nRows = 13 + numel(w);
+            c = uigridlayout(g, [nRows 2], RowHeight=repmat({24}, 1, nRows), ColumnWidth={"1x", 90}, RowSpacing=6);
+            lab = uilabel(c, Text="Save to", FontWeight="bold"); lab.Layout.Column = [1 2];
+            obj.UI.saveDir = uieditfield(c, Value=obj.Acq.SaveDir);
+            uibutton(c, Text="Browse...", ButtonPushedFcn=@(~, ~) obj.browse());
+            uilabel(c, Text="File name");
+            obj.UI.baseName = uieditfield(c, Value="ep");
+            lab = uilabel(c, Text="Inputs", FontWeight="bold"); lab.Layout.Column = [1 2];
+            obj.UI.inputs = gobjects(1, numel(w));
+            for k = 1:numel(w)
+                cb = uicheckbox(c, Text=w(k).label, Value=true); cb.Layout.Column = [1 2];
+                obj.UI.inputs(k) = cb;
+            end
+            uilabel(c, Text="Other AIs (e.g. 4 5)");
+            obj.UI.extraAI = uieditfield(c, Value="");
+            uilabel(c, Text="Digital lines");
+            obj.UI.di = uieditfield(c, Value="", Placeholder="port0/line0:2");
+            uilabel(c, Text="Rate (Hz)");
+            obj.UI.rate = uidropdown(c, Items=["10000", "20000", "50000"], Value="10000");
+            uilabel(c, Text="Window (s)");
+            obj.UI.window = uispinner(c, Value=10, Limits=[1 120], Step=1, ...
+                ValueChangedFcn=@(s, ~) obj.setWindow(s.Value));
+            obj.UI.autoY = uicheckbox(c, Text="Autoscale Y", Value=true, ...
+                ValueChangedFcn=@(s, ~) obj.setAutoY(s.Value));
+            obj.UI.autoY.Layout.Column = [1 2];
+            obj.UI.recRun = uibutton(c, "state", Text="Record", FontWeight="bold", ...
+                ValueChangedFcn=@(s, ~) obj.toggleRecord(s.Value));
+            obj.UI.recRun.Layout.Column = [1 2];
+            obj.UI.newFile = uibutton(c, Text="New file", Enable="off", ...
+                ButtonPushedFcn=@(~, ~) obj.newFile());
+            obj.UI.newFile.Layout.Column = [1 2];
+            obj.UI.note = uieditfield(c, Value="", Placeholder="note", ...
+                ValueChangedFcn=@(~, ~) obj.addNote());
+            obj.UI.markBtn = uibutton(c, Text="Mark", Enable="off", ButtonPushedFcn=@(~, ~) obj.addNote());
+            obj.UI.fileInfo = uilabel(c, Text="", WordWrap="on", FontColor=[0.3 0.3 0.3]);
+            obj.UI.fileInfo.Layout.Column = [1 2];
+            obj.UI.chartPanel = uipanel(g, BorderType="none");
+        end
+
+        %% callbacks
+        function onTab(obj, tab)
+            if tab == obj.UI.recordTab && obj.Scope.IsRunning
+                obj.stopScope(); obj.status("Scope stopped.");
+            end
+        end
+
+        function toggleScope(obj, on)
+            if on, obj.startScope(); else, obj.stopScope(); obj.status("Scope stopped."); end
+        end
+
+        function restartScope(obj)
+            if obj.Scope.IsRunning, obj.startScope(); end
+        end
+
+        function setScope(obj, name, v)
+            obj.Scope.(name) = v;           % pulse size and averaging apply on the next block
+        end
+
+        function toggleRecord(obj, on)
+            if on, obj.startRecording(); else, obj.stopRecording(); end
+        end
+
+        function newFile(obj)
+            if ~obj.Acq.IsRunning, return; end
+            obj.Acq.newFile("from window");
+            obj.status("New file.");
+        end
+
+        function clearTrend(obj)
+            for s = obj.UI.scope, set(s.trend, XData=NaN, YData=NaN); end
+            obj.UI.trendStart = obj.Scope.Blocks;
+        end
+
+        function setWindow(obj, v)
+            if ~isempty(obj.Chart), obj.Chart.WindowSeconds = v; end
+        end
+
+        function setAutoY(obj, v)
+            if ~isempty(obj.Chart), obj.Chart.AutoY = v; end
+        end
+
+        function browse(obj)
+            d = uigetdir(obj.UI.saveDir.Value, "Save recordings to");
+            figure(obj.Figure);
+            if ischar(d), obj.UI.saveDir.Value = d; end
+        end
+
+        function setRecordControls(obj, on)
+            st = matlab.lang.OnOffSwitchState(on);
+            set([obj.UI.inputs, obj.UI.saveDir, obj.UI.baseName, obj.UI.extraAI, obj.UI.di, obj.UI.rate], Enable=st);
+            set([obj.UI.newFile, obj.UI.markBtn], Enable=~st);
+            obj.UI.scopeRun.Enable = st;
+        end
+
+        function onScope(obj, results)
+            if ~isvalid(obj) || isempty(obj.Figure) || ~isvalid(obj.Figure), return; end
+            if ~isempty(obj.LastScopeDraw) && toc(obj.LastScopeDraw) < 0.15, return; end   % <= ~7 redraws/s
+            obj.LastScopeDraw = tic;
+            for r = results
+                j = find([obj.UI.scope.channel] == r.channel, 1);
+                if isempty(j) || isempty(r.t), continue; end
+                s = obj.UI.scope(j);
+                set(s.trace, XData=r.t * 1e3, YData=r.y);
+                if r.fitOK, set(s.fit, XData=r.fitT * 1e3, YData=r.fitY);
+                else, set(s.fit, XData=NaN, YData=NaN); end
+                ylabel(s.ax, string(r.units));
+                s.read.Text = readout(r);
+                tr = obj.Scope.Trend(find([obj.Scope.Results.channel] == r.channel, 1));
+                k0 = 1;
+                if isfield(obj.UI, "trendStart"), k0 = max(1, numel(tr.t) - (obj.Scope.Blocks - obj.UI.trendStart) + 1); end
+                v = tr.value(k0:end) / 1e6; v(v <= 0) = NaN;
+                set(s.trend, XData=tr.t(k0:end), YData=v);
+                if r.mode == "IC", ylabel(s.trendAx, "Rin (MΩ)"); else, ylabel(s.trendAx, "Rt (MΩ)"); end
+            end
+            drawnow limitrate
+        end
+
+        function tick(obj)
+            if ~isvalid(obj) || isempty(obj.Figure) || ~isvalid(obj.Figure), return; end
+            a = obj.Acq;
+            if a.IsRunning
+                t = a.currentScanEstimate() / a.Rate;
+                [~, fn, ext] = fileparts(a.CurrentFile);
+                obj.UI.recInfo.Text = sprintf("REC  %02d:%02d:%04.1f", floor(t/3600), mod(floor(t/60), 60), mod(t, 60));
+                obj.UI.recInfo.FontColor = [0.85 0.2 0.2];
+                obj.UI.fileInfo.Text = sprintf("%s%s  (file %d)", fn, ext, a.FileIndex);
+                if ~isempty(a.LastError)
+                    obj.status("Acquisition error: " + a.LastError.message, true);
+                end
+            else
+                obj.UI.recInfo.Text = "";
+            end
+            if obj.UI.scopeRun.Value && ~obj.Scope.IsRunning
+                msg = "Scope stopped"; if ~isempty(obj.Scope.LastError), msg = msg + ": " + obj.Scope.LastError.message; end
+                obj.stopScope(); obj.status(msg, true);
+            elseif obj.Scope.IsRunning && ~isempty(obj.Scope.LastError)
+                obj.status("Scope: " + obj.Scope.LastError.message, true);
+            end
+        end
+
+        %% helpers
+        function chans = scopeChannels(obj)
+            chans = find([obj.UI.scopeCh.Value]);
+        end
+
+        function [ais, names] = recordInputs(obj)
+            on = [obj.UI.inputs.Value];
+            ais = [obj.Wiring(on).ai];
+            names = string({obj.Wiring(on).name});
+            extra = str2num(obj.UI.extraAI.Value); %#ok<ST2NM> numbers only
+            extra = setdiff(extra(:)', ais, "stable");
+            ais = [ais extra];
+            names = [names "ai" + string(extra)];
+        end
+
+        function status(obj, msg, isError)
+            if nargin < 3, isError = false; end
+            if isempty(obj.Figure) || ~isvalid(obj.Figure), return; end
+            obj.UI.status.Text = msg;
+            if isError, obj.UI.status.FontColor = [0.8 0.1 0.1]; else, obj.UI.status.FontColor = [0.3 0.3 0.3]; end
+        end
+    end
+end
+
+function s = readout(r)
+if r.mode == "I=0"
+    s = sprintf("I=0   Vm %s", si(r.baseline, "V")); return
+end
+if r.mode == "IC"
+    s = sprintf("Rin %s   tau %s   Cm %s\nVrest %s   step %s   n=%d", si(r.Rt, "Ω"), si(r.tau, "s"), ...
+        si(r.Cm, "F"), si(r.baseline, "V"), si(r.step, "A"), r.nAveraged);
+    return
+end
+if r.fitOK
+    s = sprintf("Rt %s   Rs %s   Rm %s   Cm %s\nIhold %s   tau %s   step %s   n=%d", si(r.Rt, "Ω"), si(r.Rs, "Ω"), ...
+        si(r.Rm, "Ω"), si(r.Cm, "F"), si(r.baseline, "A"), si(r.tau, "s"), si(r.step, "V"), r.nAveraged);
+else
+    s = sprintf("Rt %s\nIhold %s   step %s   n=%d", si(r.Rt, "Ω"), si(r.baseline, "A"), si(r.step, "V"), r.nAveraged);
+end
+end
+
+function s = si(v, u)
+% Engineering notation: 512e6 -> "512 MΩ"
+if ~isfinite(v), s = "--"; return; end
+p = ["p", "n", "µ", "m", "", "k", "M", "G", "T"];
+e = floor(log10(abs(v)) / 3);
+if v == 0, e = 0; end
+e = max(-4, min(4, e));
+x = v / 10^(3 * e);
+if abs(x) >= 100, f = "%.0f"; elseif abs(x) >= 10, f = "%.1f"; else, f = "%.2f"; end
+s = sprintf(f + " %s%s", x, p(e + 5), u);
+end
