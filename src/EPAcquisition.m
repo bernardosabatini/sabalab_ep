@@ -47,7 +47,9 @@ classdef EPAcquisition < handle
         AIChannels (1,:) double = 0:2                   % ai numbers
         AINames (1,:) string = ["ai0","ai1","ai2"]
         AIRange (1,2) double = [-10 10]                 % volts
-        AITerminalConfig (1,1) string = ""              % "" = driver default, else "Differential"/"SingleEnded"/...
+        % "Differential"/"SingleEnded"/"SingleEndedNonReferenced"; one for all AIs or one per AI.
+        % "" = rigConfig().aiTerminal for that AI, else the driver default (Differential).
+        AITerminalConfig (1,:) string = ""
         AIScale (1,:) double = []                       % units per volt; [] = 1
         AIUnits (1,:) string = string.empty             % e.g. "pA","mV"; [] = "V"
         DILines (1,:) string = string.empty             % e.g. "port0/line0:2" or ["port0/line0","port0/line5"]
@@ -223,7 +225,10 @@ classdef EPAcquisition < handle
             for k = 1:numel(obj.AIChannels)
                 ch = addinput(d, obj.Device, obj.AIChannels(k), "Voltage");
                 ch.Range = obj.AIRange;
-                if obj.AITerminalConfig ~= "", ch.TerminalConfig = obj.AITerminalConfig; end
+                tc = pick(obj.AITerminalConfig, k, "");
+                if numel(obj.AITerminalConfig) == 1, tc = obj.AITerminalConfig; end
+                if tc == "", tc = aiTerminalConfig(obj.AIChannels(k)); end
+                if tc ~= "", ch.TerminalConfig = tc; end
             end
             for k = 1:numel(obj.DILines)
                 addinput(d, obj.Device, obj.DILines(k), "Digital");
@@ -486,7 +491,7 @@ classdef EPAcquisition < handle
         function c = channelInfo(obj)
             nAI = numel(obj.AIChannels);
             c = struct("name", {}, "type", {}, "source", {}, "scale", {}, "units", {}, ...
-                "range", {}, "signal", {}, "amplifierChannel", {});
+                "range", {}, "terminal", {}, "signal", {}, "amplifierChannel", {});
             for k = 1:nAI
                 scale = pick(obj.AIScale, k, 1);
                 units = pick(obj.AIUnits, k, "V");
@@ -509,6 +514,7 @@ classdef EPAcquisition < handle
                     "scale", scale, ...
                     "units", units, ...
                     "range", obj.AIRange, ...
+                    "terminal", string(obj.Daq.Channels(k).TerminalConfig), ...
                     "signal", signal, ...
                     "amplifierChannel", ampCh); %#ok<AGROW>
             end
@@ -519,7 +525,7 @@ classdef EPAcquisition < handle
                     "name", pick(obj.DINames, j, string(chans(k).ID)), ...
                     "type", "digital", ...
                     "source", obj.Device + "/" + string(chans(k).ID), ...
-                    "scale", 1, "units", "", "range", [0 1], "signal", "", ...
+                    "scale", 1, "units", "", "range", [0 1], "terminal", "", "signal", "", ...
                     "amplifierChannel", 0); %#ok<AGROW>
             end
         end

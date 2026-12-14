@@ -58,7 +58,9 @@ w = [repmat(cycle, opts.Repeats, 1); 0];
 
 d = daq("ni"); d.Rate = fs;
 addoutput(d, dev, wire.aoCommand, "Voltage");
-addinput(d, dev, wire.aiPrimary, "Voltage");
+ch = addinput(d, dev, wire.aiPrimary, "Voltage");
+tc = aiTerminalConfig(wire.aiPrimary, c);
+if tc ~= "", ch.TerminalConfig = tc; end
 x = readwrite(d, w, "OutputFormat", "Matrix");
 write(d, 0);                                 % leave the command at 0 V
 delete(d);

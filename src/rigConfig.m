@@ -15,9 +15,15 @@ c.amp(1) = struct("channel", 1, ...
     "vcCmdSensitivity", 0.020);  % 20 mV/V, measured; not readable via SDK
 c.amp(2) = struct("channel", 2, ...
     "aiPrimary", 2, ...          % AI2 <- primary output (verified 2026-12-14 by its gain)
-    "aiSecondary", 3, ...        % AI3 <- secondary output (verified 2026-12-14; AI11 floats, see README)
+    "aiSecondary", 3, ...        % AI3 <- secondary output (verified 2026-12-14; read single-ended, below)
     "aoCommand", "ao1", ...      % AO1 -> external command (verified 2026-12-14, measureCell)
     "vcCmdSensitivity", 0.020);  % 20 mV/V, from Commander's telegraph
+
+% Terminal configuration of AIs that are not read differentially. Each AIn
+% pairs with AI(n+8) as its negative input; if that one is not connected the
+% input picks up mains noise. "SingleEnded" = referenced to AI GND.
+% AI11 is unconnected (2026-12-14): AI3 differential 43 mV rms, single-ended 0.9 mV.
+c.aiTerminal = struct("ai3", "SingleEnded");
 
 % single-channel names kept for existing callers (channel 1)
 c.ampChannel = 1;

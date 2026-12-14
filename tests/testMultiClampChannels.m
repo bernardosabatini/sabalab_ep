@@ -73,6 +73,11 @@ for k = 1:4
     fprintf("  %-14s amp ch%d %-14s %g %s/V\n", ch(k).name, ch(k).amplifierChannel, ch(k).signal, ch(k).scale, ch(k).units);
 end
 assert(isequal([ch(1:4).amplifierChannel], [1 1 2 2]), "AIs mapped to amplifier channels");
+tcWant = aiTerminalConfig(ais); tcWant(tcWant == "") = "Differential";
+assert(isequal(string({ch(1:4).terminal}), tcWant), "terminal configuration from rigConfig");
+vRaw = readEPData(fullfile(files(1).folder, files(1).name), [], Scaled=false);
+fprintf("  terminals %s; raw noise (mV rms) %s\n", strjoin(tcWant, "/"), mat2str(std(vRaw.data(:, 1:4))*1e3, 3));
+assert(all(std(vRaw.data(:, [2 4])) < 0.005), "secondary outputs quiet (AI3 needs single-ended while AI11 is open)");
 want = ["primary " + m2.getPrimarySignal(), "secondary " + m2.getSecondarySignal()];
 assert(isequal([string(ch(3).signal) string(ch(4).signal)], want), "channel 2 signals labelled");
 d2 = readEPData(fullfile(files(2).folder, files(2).name));

@@ -160,8 +160,11 @@ have the expected effect on AI0/AI1. Scales, all multiplied by the output gain: 
 - AI3 (channel 2's secondary output) picks up about 43 mV rms of mostly 60 Hz noise in
   differential mode. It comes in on AI11, AI3's negative input: AI3 read single-ended is
   quiet (0.9 mV rms), and AI11 alone carries the 43 mV. AI9, AI1's negative input, is fine
-  (AI1 differential 0.1 mV rms). Connect AI11 to the BNC shield of channel 2's secondary
-  cable, or to AI GND.
+  (AI1 differential 0.1 mV rms). So `rigConfig` reads AI3 single-ended
+  (`c.aiTerminal.ai3 = "SingleEnded"`), which brings it to 0.8 mV rms. Each file's
+  channel list records the mode used (`terminal`). `EPAcquisition.AITerminalConfig`
+  overrides it, either one value for all inputs or one per input. Once AI11 is connected
+  to the cable's shield, remove that line to go back to differential.
 - AI1's DC offset moved by about 46 mV (4.6 mV of Vm) during the afternoon of 2026-12-11; the
   scale stayed at exactly 10 V/V. Check the grounding if absolute Vm matters.
 
