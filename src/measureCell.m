@@ -1,7 +1,8 @@
 function r = measureCell(opts)
 %MEASURECELL Voltage-clamp test pulse: series resistance, input resistance, capacitance.
 %
-%   r = measureCell()                         % rig defaults from rigConfig + MultiClamp
+%   r = measureCell()                         % channel 1, wiring from rigConfig
+%   r = measureCell(Channel=2)                % channel 2 (its AO and primary AI)
 %   r = measureCell(StepmV=-5, Repeats=20)
 %
 %   Delivers square voltage steps on the command AO, records membrane current
@@ -20,22 +21,30 @@ arguments
     opts.StepMs (1,1) double = 20
     opts.Repeats (1,1) double {mustBeInteger, mustBePositive} = 10
     opts.Rate (1,1) double = 100000
-    opts.Amplifier = []                       % MultiClamp700B; [] = open from rigConfig
+    opts.Channel (1,1) double {mustBeMember(opts.Channel, [1 2])} = 1   % ignored if Amplifier is given
+    opts.Amplifier = []                       % MultiClamp700B; [] = open opts.Channel
     opts.CurrentScale (1,1) double = NaN      % V per A on the AI; NaN = from amplifier
-    opts.CmdSensitivity (1,1) double = NaN    % amplifier V per AO V; NaN = rigConfig
+    opts.CmdSensitivity (1,1) double = NaN    % amplifier V per AO V; NaN = telegraph, else rigConfig
     opts.Plot (1,1) logical = false
 end
 c = rigConfig();
 dev = findNIDevice(c.niSerial);
 
 mc = opts.Amplifier;
-if isempty(mc), mc = MultiClamp700B(Channel=c.ampChannel, SerialNumber=c.ampSerial); end
+if isempty(mc), mc = MultiClamp700B(Channel=opts.Channel, SerialNumber=c.ampSerial); end
+wire = c.amp([c.amp.channel] == mc.Channel);   % this channel's wiring
+if isempty(wire) || isnan(wire.aiPrimary) || wire.aoCommand == ""
+    error("measureCell:wiring", "rigConfig has no AO/AI wiring for channel %d.", mc.Channel);
+end
 if mc.getMode() ~= "VC", error("measureCell:mode", "Amplifier must be in voltage clamp."); end
 if mc.getPrimarySignal() ~= "Im", error("measureCell:signal", "Primary output must be membrane current."); end
 scale = opts.CurrentScale;
 if isnan(scale), scale = mc.getFeedbackResistor("VC") * mc.getPrimaryGain(); end
 sens = opts.CmdSensitivity;
-if isnan(sens), sens = c.vcCmdSensitivity; end
+if isnan(sens)
+    tg = mc.telegraph();                    % Commander's own value, when telegraphs are up
+    if ~isempty(tg) && tg.mode == "VC" && tg.extCmdSensitivity > 0, sens = tg.extCmdSensitivity; else, sens = wire.vcCmdSensitivity; end
+end
 
 dV = opts.StepmV / 1000;                    % volts at the cell
 aoStep = dV / sens;                         % volts on the AO
@@ -48,8 +57,8 @@ cycle = [zeros(nPre,1); repmat(aoStep, nStep, 1); zeros(nStep,1)];
 w = [repmat(cycle, opts.Repeats, 1); 0];
 
 d = daq("ni"); d.Rate = fs;
-addoutput(d, dev, c.aoCommand, "Voltage");
-addinput(d, dev, c.aiCurrent, "Voltage");
+addoutput(d, dev, wire.aoCommand, "Voltage");
+addinput(d, dev, wire.aiPrimary, "Voltage");
 x = readwrite(d, w, "OutputFormat", "Matrix");
 write(d, 0);                                 % leave the command at 0 V
 delete(d);
@@ -88,6 +97,7 @@ r = struct("Rs_MOhm", Rs/1e6, "Rm_MOhm", Rm/1e6, "Rt_MOhm", Rt/1e6, ...
     "Ipeak_pA", y(pk)*1e12, "I0_fit_pA", I0*1e12, "dIss_pA", dI*1e12, ...
     "holding_pA", base*1e12, "step_mV", opts.StepmV, "repeats", opts.Repeats, ...
     "rate_Hz", fs, "currentScale_VperA", scale, "cmdSensitivity", sens, "device", dev);
+r.channel = mc.Channel;
 r.trace = struct("t", t, "I", I, "fitT", tf + ty(1), "fitI", p(1)*exp(-tf/p(2)) + ss);
 r.trace.fitT = (nPre + (i0:iEnd) - 1)' / fs;
 

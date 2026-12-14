@@ -157,8 +157,11 @@ have the expected effect on AI0/AI1. Scales, all multiplied by the output gain: 
 - Telegraphs carry the external command sensitivity, which the SDK cannot read: 20 mV/V in
   VC and 0.4 nA/V in IC on this rig. It is saved in each file's amplifier state
   (`extCmdSensitivity`).
-- Channel 2's outputs are not wired to any of this board's 32 inputs. Changing its output
-  gains moved none of them, so its AIs in `rigConfig` stay unset and it isn't recorded.
+- AI3 (channel 2's secondary output) picks up about 43 mV rms of mostly 60 Hz noise in
+  differential mode. It comes in on AI11, AI3's negative input: AI3 read single-ended is
+  quiet (0.9 mV rms), and AI11 alone carries the 43 mV. AI9, AI1's negative input, is fine
+  (AI1 differential 0.1 mV rms). Connect AI11 to the BNC shield of channel 2's secondary
+  cable, or to AI GND.
 - AI1's DC offset moved by about 46 mV (4.6 mV of Vm) during the afternoon of 2026-12-11; the
   scale stayed at exactly 10 V/V. Check the grounding if absolute Vm matters.
 
@@ -169,17 +172,24 @@ have the expected effect on AI0/AI1. Scales, all multiplied by the output gain: 
 cannot redirect acquisition or outputs to it. A second USB-6453 (serial 2A4ABDE, currently
 `Dev2`) is attached and is not used. `c.amp(k)` gives each MultiClamp channel's
 wiring. Channel 1 is on AI0 (primary output), AI1 (secondary output) and AO0 (external
-command, 20 mV/V). The command sensitivity is a Commander setting that the SDK can't read,
+command, 20 mV/V). Channel 2 is on AI2, AI3 and AO1 (also 20 mV/V). The command sensitivity is a Commander setting that the SDK can't read,
 so it is stored in `rigConfig`.
 
 ## Cell parameters
 
 ```matlab
 r = measureCell()            % +10 mV steps, 10 repeats at 100 kHz: Rs, Rm, Cm
+r = measureCell(Channel=2)   % channel 2, using its wiring from rigConfig
 ```
 
-Current scaling comes from the amplifier (feedback resistor x gain). On the model cell
-(2026-12-11): Rs 9.6 MΩ, Rm 500 MΩ, Cm 36 pF (35.5 pF from transient charge), tau 341 µs.
+Current scaling comes from the amplifier (feedback resistor x gain). The command
+sensitivity comes from Commander's telegraph, falling back to `rigConfig`. On the model
+cells (2026-12-14, ±10 mV steps):
+
+| Channel | Rs | Rm | Cm (fit / charge) | tau |
+|---|---|---|---|---|
+| 1 | 9.6 MΩ | 498–500 MΩ | 36.2 / 35.3 pF | 342 µs |
+| 2 | 10.0 MΩ | 499–501 MΩ | 36.2–36.3 / 35.2 pF | 355 µs |
 
 ![model cell test pulse](docs/model_cell_test_pulse.png)
 
@@ -194,5 +204,6 @@ testMultiClampControl     % every setting, holding/signal/gain effects, auto fun
 testAmplifierScaling      % gain/filter changes, ours and "Commander's", mid-recording -> new files, events
 testMultiClampPanel       % drives the control window while recording; saves a screenshot
 % BOTH CHANNELS, any headstage (changes output gains only):
-testMultiClampChannels    % two channels in one session; channel 2 change found by telegraph
+testMultiClampChannels    % two channels in one session; ch2 on AI2/AI3; 4-AI recording;
+                          % channel 2 change found by telegraph
 ```

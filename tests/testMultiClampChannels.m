@@ -4,8 +4,9 @@ function testMultiClampChannels()
 %   MultiClamp700B objects still act on their own channels. Changes only the
 %   output GAINS (what goes to the BNCs, not the headstage), so it is safe with
 %   anything on either headstage; settings are restored afterwards. Needs
-%   Commander showing both channels; channel 1's primary must be on AI0.
-%   Also records with both channels and checks that a change made to channel 2
+%   Commander showing both channels and the wiring in rigConfig (each channel's
+%   primary and secondary output AIs, checked here through their gains).
+%   Also records both channels and checks that a change made to channel 2
 %   outside this program is found (through Commander's telegraph) and logged.
 addpath(fullfile(fileparts(mfilename("fullpath")), "..", "src"));
 c = rigConfig();
@@ -25,16 +26,32 @@ fprintf("ch1 primary noise on AI%d: %.4f V, ch1 gain 2: %.4f V, after ch2 change
 assert(n1 / n0 > 1.6 && n1 / n0 < 2.5, "channel 1 gain 2 doubles AI0 noise");
 assert(abs(n2 / n1 - 1) < 0.25, "changing channel 2 does not touch channel 1");
 assert(m1.get("PrimarySignalGain") == 2, "channel 1 gain unchanged by channel 2");
+delete(d);
+m1.set("PrimarySignalGain", 1);
+
+% channel 2's wiring: its primary gain scales the noise on its primary AI; its secondary,
+% switched to 100xVm, moves its secondary AI by ~100x when the secondary gain goes 1 -> 100
+s2 = m2.getAll();
+cleanup2 = onCleanup(@() m2.restore(s2));
+ai2 = [c.amp(2).aiPrimary c.amp(2).aiSecondary];
+d = daq("ni"); d.Rate = 10000; addinput(d, findNIDevice(c.niSerial), ai2, "Voltage");
+rd = @() read(d, 5000, "OutputFormat", "Matrix");
+m2.setSecondarySignal("100xVm"); m2.set("SecondarySignalGain", 1); pause(0.8); x0 = rd();
+m2.set("PrimarySignalGain", 20); m2.set("SecondarySignalGain", 100); pause(0.8); x1 = rd();
+m2.restore(s2); delete(d);
+fprintf("ch2 primary AI%d noise %.2f -> %.2f mV (gain x20); secondary AI%d mean %.1f -> %.1f mV (gain x100)\n", ...
+    ai2(1), std(x0(:,1))*1e3, std(x1(:,1))*1e3, ai2(2), mean(x0(:,2))*1e3, mean(x1(:,2))*1e3);
+assert(std(x1(:,1)) / std(x0(:,1)) > 5, "channel 2 primary is on AI%d", ai2(1));
+assert(abs(mean(x1(:,2)) - mean(x0(:,2))) > 0.05, "channel 2 secondary is on AI%d", ai2(2));
 
 % recording with both channels: a change to channel 2 made elsewhere (standing in for
 % Commander) is found through its telegraph and logged against channel 2
 saveDir = fullfile(tempdir, "sabalab_ep_channels_test");
 if isfolder(saveDir), rmdir(saveDir, "s"); end
-delete(d);
-m1.set("PrimarySignalGain", 1);
 other = MultiClamp700B(Channel=2);
-acq = EPAcquisition(SaveDir=saveDir, AIChannels=[c.amp(1).aiPrimary c.amp(1).aiSecondary], ...
-    AINames=["primary", "secondary"], Amplifier=[m1 m2], Verbose=true);
+ais = [c.amp(1).aiPrimary c.amp(1).aiSecondary ai2];
+acq = EPAcquisition(SaveDir=saveDir, AIChannels=ais, ...
+    AINames=["ch1_primary", "ch1_secondary", "ch2_primary", "ch2_secondary"], Amplifier=[m1 m2], Verbose=true);
 acq.start(); pause(1.5);
 m1.get("PrimarySignalGain");                   % ch1 is the SDK's selected channel again
 other.set("PrimarySignalGain", 2); pause(1.5);
@@ -50,7 +67,16 @@ dd = readEPData(fullfile(files(1).folder, files(1).name));
 ma = dd.meta.amplifiers;                       % struct array, or cell if the channels differ in fields
 if ~iscell(ma), ma = num2cell(ma); end
 assert(numel(ma) == 2 && ma{2}.channel == 2, "both channels in metadata");
-fprintf("ch1 ext. command sensitivity from telegraph: %g\n", ma{1}.extCmdSensitivity);
+fprintf("ext. command sensitivity from telegraph: ch1 %g, ch2 %g\n", ma{1}.extCmdSensitivity, ma{2}.extCmdSensitivity);
+ch = dd.meta.channels;
+for k = 1:4
+    fprintf("  %-14s amp ch%d %-14s %g %s/V\n", ch(k).name, ch(k).amplifierChannel, ch(k).signal, ch(k).scale, ch(k).units);
+end
+assert(isequal([ch(1:4).amplifierChannel], [1 1 2 2]), "AIs mapped to amplifier channels");
+want = ["primary " + m2.getPrimarySignal(), "secondary " + m2.getSecondarySignal()];
+assert(isequal([string(ch(3).signal) string(ch(4).signal)], want), "channel 2 signals labelled");
+d2 = readEPData(fullfile(files(2).folder, files(2).name));
+assert(d2.meta.channels(3).scale * 2 == ch(3).scale, "file 2 has channel 2's new primary scale");
 v1 = m1.getMeter(1); v2 = m2.getMeter(1);
 fprintf("meters: ch1 %.2f mV, ch2 %.2f mV\n", v1 * 1e3, v2 * 1e3);
 fprintf("PASS\n");
