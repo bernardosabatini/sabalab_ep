@@ -8,3 +8,5 @@
 slprj/
 # compiled .NET bridge (built on first use)
 build/
+# active rig settings (written by the Settings tab; each rig keeps its own)
+config/rig.json

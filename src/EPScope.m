@@ -65,7 +65,7 @@ classdef EPScope < handle
                 opts.PulseMs (1,1) double = 10
                 opts.Averages (1,1) double = 4
             end
-            if isempty(amps), amps = openRigAmplifiers(); end
+            if nargin < 1, amps = openRigAmplifiers(); end    % [] given = no channels
             obj.Amplifiers = amps;
             obj.PulseVCmV = opts.PulseVCmV; obj.PulseICpA = opts.PulseICpA;
             obj.PulseMs = opts.PulseMs; obj.Averages = opts.Averages;

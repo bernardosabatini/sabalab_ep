@@ -19,6 +19,10 @@ classdef EPRig < handle
     %
     %   The board has one analog input task at a time, so the scope stops when
     %   recording starts, and the scope cannot start while recording.
+    %   Settings tab: the NI board, AI / AO wiring and MultiClamp serial
+    %   (RigSettingsPanel); load and save them as JSON, and Apply to make them
+    %   the active settings that rigConfig reads.
+    %
     %   "Amplifier..." opens MultiClampPanel on the same amplifier objects, so
     %   changes made there are logged in the recording.
 
@@ -29,6 +33,7 @@ classdef EPRig < handle
         Acq = []
         Chart = []
         Panel = []
+        Settings = []                % RigSettingsPanel on the Settings tab
     end
 
     properties (Access = private)
@@ -162,6 +167,7 @@ classdef EPRig < handle
             try, obj.Scope.stop(); catch, end
             try, if obj.Acq.IsRunning, obj.Acq.stop(); end, catch, end
             if ~isempty(obj.Panel) && isvalid(obj.Panel), delete(obj.Panel); end
+            if ~isempty(obj.Settings) && isvalid(obj.Settings), delete(obj.Settings); end
             if ~isempty(obj.Figure) && isvalid(obj.Figure)
                 obj.Figure.CloseRequestFcn = ""; delete(obj.Figure);
             end
@@ -185,10 +191,53 @@ classdef EPRig < handle
             obj.UI.tabs = tg;
             obj.UI.scopeTab = uitab(tg, Title="Scope");
             obj.UI.recordTab = uitab(tg, Title="Record");
+            obj.UI.settingsTab = uitab(tg, Title="Settings");
             tg.SelectionChangedFcn = @(~, e) obj.onTab(e.NewValue);
             obj.UI.status = uilabel(g, Text="", FontColor=[0.3 0.3 0.3]);
             obj.buildScope(obj.UI.scopeTab);
             obj.buildRecord(obj.UI.recordTab);
+            obj.Settings = RigSettingsPanel(obj.UI.settingsTab, ApplyFcn=@(c) obj.applySettings(c), ...
+                CanApplyFcn=@() obj.busyReason());
+            obj.showRigInfo();
+        end
+
+        function why = busyReason(obj)
+            why = "";
+            if obj.Acq.IsRunning, why = "stop recording first"; end
+        end
+
+        function applySettings(obj, c)
+            % New board / wiring / amplifier from the Settings tab: rebuild what depends on them.
+            if obj.Scope.IsRunning, obj.stopScope(); end
+            have = [obj.Amplifiers.Channel];
+            want = [c.amp.channel];
+            sameAmp = ~isempty(obj.Amplifiers) && isequal(sort(have), sort(want)) && ...
+                (c.ampSerial == "" || string(obj.Amplifiers(1).SerialNumber) == c.ampSerial);
+            if ~sameAmp
+                if ~isempty(obj.Panel) && isvalid(obj.Panel), delete(obj.Panel); obj.Panel = []; end
+                if obj.OwnsAmps, delete(obj.Amplifiers); end
+                obj.Amplifiers = openRigAmplifiers();
+                obj.OwnsAmps = true;
+            end
+            obj.Scope = EPScope(obj.Amplifiers);
+            obj.Scope.UpdateFcn = @(s, r) obj.onScope(r);
+            obj.Acq.Amplifier = obj.Amplifiers;
+            obj.Acq.SaveDir = c.dataDir;
+            if ~isempty(obj.Chart), delete(obj.Chart); obj.Chart = []; end
+            delete(obj.UI.scopeTab.Children);
+            delete(obj.UI.recordTab.Children);
+            obj.buildScope(obj.UI.scopeTab);
+            obj.buildRecord(obj.UI.recordTab);
+            obj.showRigInfo();
+            obj.status("Settings applied.");
+        end
+
+        function showRigInfo(obj)
+            c = rigConfig();
+            dev = "not connected";
+            try, dev = findNIDevice(c.niSerial); catch, end
+            obj.UI.ampInfo.Text = sprintf("Board SN %s (%s)   MultiClamp %s, channel %s   settings: %s", ...
+                c.niSerial, dev, c.ampSerial, strjoin(string([obj.Amplifiers.Channel]), ", "), c.source);
         end
 
         function buildScope(obj, tab)
@@ -228,9 +277,16 @@ classdef EPRig < handle
             area = obj.UI.scopeArea;
             delete(area.Children);
             n = numel(chans);
+            obj.UI.scope = struct("channel", {}, "ax", {}, "trace", {}, "fit", {}, "read", {}, "trendAx", {}, "trend", {});
+            if n == 0
+                area.ColumnWidth = {"1x"}; area.RowHeight = {"1x", 64, 170};
+                msg = uilabel(area, FontSize=14, HorizontalAlignment="center", WordWrap="on", Text= ...
+                    "No amplifier channel is open. Start MultiClamp Commander, then press Apply on the Settings tab.");
+                msg.Layout.Row = 1;
+                return
+            end
             area.ColumnWidth = repmat({"1x"}, 1, n);
             area.RowHeight = {"1x", 64, 170};
-            obj.UI.scope = struct("channel", {}, "ax", {}, "trace", {}, "fit", {}, "read", {}, "trendAx", {}, "trend", {});
             for j = 1:n
                 ch = obj.Amplifiers(chans(j)).Channel;
                 ax = uiaxes(area); ax.Layout.Row = 1; ax.Layout.Column = j;

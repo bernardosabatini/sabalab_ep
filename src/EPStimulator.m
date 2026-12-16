@@ -15,8 +15,9 @@ classdef EPStimulator < handle
     %   be read straight from the data (see findMarkerOnsets).
 
     properties
-        DeviceSerial (1,1) string = rigConfig().niSerial  % board to use; Device is looked up from it
-        Device (1,1) string = "Dev1"                    % used only if DeviceSerial is ""
+        % Board to use, by serial: "rig" = rigConfig().niSerial when started; "" = use Device
+        DeviceSerial (1,1) string = "rig"
+        Device (1,1) string = "Dev1"                    % NI-DAQmx name, looked up from DeviceSerial
         Rate (1,1) double {mustBePositive} = 10000
         AOChannels (1,:) string = "ao0"
         AONames (1,:) string = string.empty
@@ -28,6 +29,7 @@ classdef EPStimulator < handle
 
     properties (SetAccess = private)
         LaunchCount (1,1) double = 0
+        SerialInUse (1,1) string = ""       % board serial resolved when the output task was built
     end
 
     properties (Access = private)
@@ -136,7 +138,10 @@ classdef EPStimulator < handle
 
     methods (Access = private)
         function d = getDaq(obj)
-            if obj.DeviceSerial ~= "", obj.Device = findNIDevice(obj.DeviceSerial); end
+            ser = obj.DeviceSerial;
+            if ser == "rig", ser = rigConfig().niSerial; end
+            if ser ~= "", obj.Device = findNIDevice(ser); end
+            obj.SerialInUse = ser;
             cfg =strjoin([obj.Device, string(obj.Rate), obj.AOChannels, obj.MarkerLine], "|");
             if ~isempty(obj.Daq) && isvalid(obj.Daq) && cfg == obj.Config
                 d = obj.Daq; return

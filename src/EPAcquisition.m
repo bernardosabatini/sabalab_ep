@@ -41,8 +41,9 @@ classdef EPAcquisition < handle
     %   Recording is gap-free while running, including across new files.
 
     properties
-        DeviceSerial (1,1) string = rigConfig().niSerial  % board to use; Device is looked up from it
-        Device (1,1) string = "Dev1"                    % used only if DeviceSerial is ""
+        % Board to use, by serial: "rig" = rigConfig().niSerial when started; "" = use Device
+        DeviceSerial (1,1) string = "rig"
+        Device (1,1) string = "Dev1"                    % NI-DAQmx name, looked up from DeviceSerial
         Rate (1,1) double {mustBePositive} = 10000      % scans/s
         AIChannels (1,:) double = 0:2                   % ai numbers
         AINames (1,:) string = ["ai0","ai1","ai2"]
@@ -85,6 +86,7 @@ classdef EPAcquisition < handle
         FileIndex (1,1) double = 0
         SessionStart datetime = NaT
         LastError = []
+        SerialInUse (1,1) string = ""        % board serial resolved at start
         % Channel list (name, scale, units, signal, ...) of each file, with the
         % absolute scan it starts at: struct array firstScan, file, channels.
         % Lets a display scale each block with the settings it was recorded at.
@@ -224,7 +226,10 @@ classdef EPAcquisition < handle
 
     methods (Access = private)
         function d = buildDaq(obj)
-            if obj.DeviceSerial ~= "", obj.Device = findNIDevice(obj.DeviceSerial); end
+            ser = obj.DeviceSerial;
+            if ser == "rig", ser = rigConfig().niSerial; end
+            if ser ~= "", obj.Device = findNIDevice(ser); end
+            obj.SerialInUse = ser;
             d = daq("ni");
             d.Rate = obj.Rate;
             for k = 1:numel(obj.AIChannels)
@@ -476,7 +481,7 @@ classdef EPAcquisition < handle
             m.dataType = "single";
             m.layout = "interleaved: scan-major, one value per channel per scan";
             m.device = obj.Device;
-            m.deviceSerial = obj.DeviceSerial;
+            m.deviceSerial = obj.SerialInUse;
             m.rate = obj.Rate;
             m.session = obj.SessionName;
             m.fileIndex = obj.FileIndex;

@@ -212,13 +212,45 @@ have the expected effect on AI0/AI1. Scales, all multiplied by the output gain: 
 
 ## Rig configuration
 
-`src/rigConfig.m` holds the hardware identity and wiring. The classes find the NI board by
-**serial number** (`2A4ABE9`, currently `Dev1`) with `findNIDevice`, so adding a second board
-cannot redirect acquisition or outputs to it. A second USB-6453 (serial 2A4ABDE, currently
-`Dev2`) is attached and is not used. `c.amp(k)` gives each MultiClamp channel's
-wiring. Channel 1 is on AI0 (primary output), AI1 (secondary output) and AO0 (external
-command, 20 mV/V). Channel 2 is on AI2, AI3 and AO1 (also 20 mV/V). The command sensitivity is a Commander setting that the SDK can't read,
-so it is stored in `rigConfig`.
+`rigConfig()` returns the hardware identity and wiring. Everything reads it when it
+starts: acquisition, stimulator, scope, `measureCell` and the amplifier classes. The
+classes find the NI board by **serial number** (`2A4ABE9`, currently `Dev1`) with
+`findNIDevice`, so adding a second board cannot redirect acquisition or outputs to it. A
+second USB-6453 (serial 2A4ABDE, currently `Dev2`) is attached and is not used.
+`c.amp(k)` gives each MultiClamp channel's wiring. Channel 1 is on AI0 (primary output),
+AI1 (secondary output) and AO0 (external command, 20 mV/V). Channel 2 is on AI2, AI3 (read
+single-ended) and AO1 (also 20 mV/V). The command sensitivity is a Commander setting that
+the SDK can't read, so it is stored here too. While Commander is running, its telegraphed
+value is used instead.
+
+**Settings tab.** The Settings tab of `EPRig` edits all of this:
+- the board, chosen from the connected boards and shown by name, model and serial;
+- the MultiClamp serial and the data folder;
+- for each amplifier channel: whether it is used, the AI for each output and that AI's
+  terminal mode, the command AO, and the VC/IC command sensitivities.
+
+It checks the wiring as you edit:
+- **Errors**, which block Apply: an AI or AO used twice, or a differential input whose
+  negative line (AIn+8) is in use.
+- **Warnings**: the board isn't connected, or a line isn't on it.
+
+The buttons:
+- **Load...** and **Save as...** read and write settings JSON files, one per rig layout.
+- **Defaults** gives the built-in values.
+- **Apply** writes the form to `config/rig.json`, the active settings that `rigConfig()`
+  reads. It then reopens the amplifiers and rebuilds the Scope and Record tabs. Apply is
+  refused while recording.
+
+`config/rig.json` is not tracked by git: each rig keeps its own. Without it,
+`rigConfig()` returns the defaults written in `src/rigConfig.m`. From scripts:
+
+```matlab
+c = rigConfig();                       % active settings (or the defaults)
+c = rigConfig("C:\rigs\oneChannel.json");
+c.amp(2) = [];  saveRigConfig(c, "C:\rigs\oneChannel.json");
+saveRigConfig(c);                      % make them active
+listNIDevices()                        % connected boards: name, model, serial, AI / AO / lines
+```
 
 ## Cell parameters
 
@@ -250,6 +282,7 @@ testAmplifierScaling      % gain/filter changes, ours and "Commander's", mid-rec
 testMultiClampPanel       % drives the control window while recording; saves a screenshot
 % MODEL CELLS ONLY (drive the command AOs; settings unchanged):
 testRigWindow             % scope on both channels (model-cell values), then record: note, new file, chart
+testRigSettings           % Settings tab: checks, save/load JSON, apply (rebuilds; ch2 scope after)
 % BOTH CHANNELS, any headstage (changes output gains only):
 testMultiClampChannels    % two channels in one session; ch2 on AI2/AI3; 4-AI recording;
                           % channel 2 change found by telegraph
