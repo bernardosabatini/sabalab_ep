@@ -43,6 +43,17 @@ It also offers:
 - **Notes**: type and press Enter, or **Mark**; each is logged at its scan and drawn
   on the chart.
 - New files, including those an amplifier change starts, are marked in grey.
+- **RC check every (s)**: while recording, plays the scope's test pulse on each recorded
+  channel at that interval. The pulse size and length come from the Scope tab, as a burst
+  of 5 pulses. It shows Rt, Rs, Rm, Cm and the holding current (VC), or Rin, tau and Cm
+  (IC), per channel, the same analysis as the scope (`EPRCCheck`). Each check is logged as
+  an `rccheck` event with its values, so access can be followed through a recording.
+  - Alignment: the step edge is found, to a fraction of a sample, in the amplifier's
+    command readout (the secondary output: Vm in VC, Im in IC), so record the secondary
+    too. Without it, the logged time and, in VC, the capacitive transient are used, which
+    is coarser.
+  - The check pauses while a protocol runs, since both use the command outputs, and
+    resumes after it.
 
 The board runs one analog input task at a time, so starting a recording stops the scope,
 and the scope can't start while recording. **Amplifier...** opens `MultiClampPanel` on the
@@ -340,6 +351,7 @@ testMultiClampPanel       % drives the control window while recording; saves a s
 testRigWindow             % scope on both channels (model-cell values), then record: note, new file, chart
 testRigSettings           % Settings tab: checks, save/load JSON, apply (rebuilds; ch2 scope after)
 testProtocolHardware      % protocol on ch1 in its current mode (small steps): delivered steps, logged onsets, Stop
+testRCCheck               % RC check while recording vs the scope, both channels; pauses during a protocol
 % BOTH CHANNELS, any headstage (changes output gains only):
 testMultiClampChannels    % two channels in one session; ch2 on AI2/AI3; 4-AI recording;
                           % channel 2 change found by telegraph

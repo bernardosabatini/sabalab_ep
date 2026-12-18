@@ -29,6 +29,10 @@ classdef EPRig < handle
     %   (ProtocolsPanel, EPLibrary). A protocol runs during a recording
     %   (EPProtocolRunner) and every sweep is logged in it; the Record tab
     %   has a protocol picker and Run / Stop too.
+    %   "RC check every (s)" on the Record tab plays the scope's test pulse (a
+    %   burst of 5) at that interval while recording and shows Rs, Rm, Cm or
+    %   Rin, tau, Cm per channel (EPRCCheck); each check is logged as an
+    %   "rccheck" event. It pauses while a protocol runs.
     %
     %   "Amplifier..." opens MultiClampPanel on the same amplifier objects, so
     %   changes made there are logged in the recording.
@@ -44,6 +48,7 @@ classdef EPRig < handle
         Library = []                 % EPLibrary: patterns, sweeps, protocols
         Protocols = []               % ProtocolsPanel on the Protocols tab
         Runner = []                  % EPProtocolRunner
+        RC = []                      % EPRCCheck: test pulses while recording
     end
 
     properties (Access = private)
@@ -124,13 +129,14 @@ classdef EPRig < handle
                 obj.Chart = EPChart(obj.UI.chartPanel, WindowSeconds=obj.UI.window.Value);
             end
             obj.Chart.WindowSeconds = obj.UI.window.Value;
-            a.DataAvailableFcn = @(x, first, acq) obj.Chart.addBlock(x, first, acq);
+            a.DataAvailableFcn = @(x, first, acq) obj.onData(x, first, acq);
             try
                 a.start();
             catch e
                 obj.status("Record: " + e.message, true);
                 obj.UI.recRun.Value = false; return
             end
+            obj.setRC(obj.UI.rcOn.Value);
             obj.UI.recRun.Value = true; obj.UI.recRun.Text = "Stop recording";
             obj.UI.recRun.BackgroundColor = [0.85 0.2 0.2];
             obj.setRecordControls(false);
@@ -152,7 +158,13 @@ classdef EPRig < handle
             end
             obj.Runner.Library = obj.Library;
             obj.Runner.Config = [];               % the active settings, read at run
-            obj.Runner.run(name);
+            if ~isempty(obj.RC), obj.RC.suspend(true); end      % the protocol needs the command outputs
+            try
+                obj.Runner.run(name);
+            catch e
+                if ~isempty(obj.RC), obj.RC.suspend(false); end
+                rethrow(e);
+            end
             if ~isempty(obj.Chart), obj.Chart.mark(obj.Acq.currentScanEstimate(), "protocol " + name, "note"); end
             obj.status("Protocol " + name + " started.");
         end
@@ -168,10 +180,30 @@ classdef EPRig < handle
             if obj.Runner.State == "paused", obj.Runner.resume(); else, obj.Runner.pause(); end
         end
 
+        function setRC(obj, on)
+            %SETRC Turn the RC check on or off (it runs while recording).
+            obj.UI.rcOn.Value = on;
+            if ~isempty(obj.RC) && isvalid(obj.RC), obj.RC.stop(); delete(obj.RC); end
+            obj.RC = [];
+            if ~on || ~obj.Acq.IsRunning, return; end
+            names = string({obj.Wiring([obj.UI.inputs.Value]).name});
+            chans = double(extractBetween(names(endsWith(names, "_primary")), "ch", "_primary"));
+            if isempty(chans), obj.status("RC check: record a channel's primary output.", true); return; end
+            obj.RC = EPRCCheck(Acquisition=obj.Acq, Amplifiers=obj.Amplifiers, Channels=chans, ...
+                Period=obj.UI.rcPeriod.Value, PulseVCmV=obj.UI.vcStep.Value, PulseICpA=obj.UI.icStep.Value, ...
+                PulseMs=obj.UI.pulseMs.Value, UpdateFcn=@(rc) obj.onRC(rc));
+            if ~isempty(obj.Runner) && isvalid(obj.Runner) && obj.Runner.isRunning(), obj.RC.suspend(true); end
+            obj.RC.start();
+            obj.UI.rcInfo.Text = sprintf("RC check every %g s on channel %s: first in about 1 s", ...
+                obj.RC.Period, strjoin(string(chans), " + "));
+        end
+
         function stopRecording(obj)
             if ~isempty(obj.Runner) && isvalid(obj.Runner) && obj.Runner.isRunning()
                 obj.Runner.abort();
             end
+            if ~isempty(obj.RC) && isvalid(obj.RC), obj.RC.stop(); delete(obj.RC); end
+            obj.RC = [];
             if obj.Acq.IsRunning, obj.Acq.stop(); end
             obj.UI.recRun.Value = false; obj.UI.recRun.Text = "Record";
             obj.UI.recRun.BackgroundColor = [0.96 0.96 0.96];
@@ -210,6 +242,7 @@ classdef EPRig < handle
             if ~isempty(obj.Timer) && isvalid(obj.Timer), stop(obj.Timer); delete(obj.Timer); end
             try, obj.Scope.stop(); catch, end
             if ~isempty(obj.Runner) && isvalid(obj.Runner), try, obj.Runner.abort(); catch, end, delete(obj.Runner); end
+            if ~isempty(obj.RC) && isvalid(obj.RC), delete(obj.RC); end
             if ~isempty(obj.Protocols) && isvalid(obj.Protocols), delete(obj.Protocols); end
             try, if obj.Acq.IsRunning, obj.Acq.stop(); end, catch, end
             if ~isempty(obj.Panel) && isvalid(obj.Panel), delete(obj.Panel); end
@@ -274,6 +307,24 @@ classdef EPRig < handle
             if ismember(v, n), obj.UI.protocol.Value = v; else, obj.UI.protocol.Value = n(1); end
         end
 
+        function onData(obj, x, first, acq)
+            % each recorded block: the chart, and the RC check's analysis
+            obj.Chart.addBlock(x, first, acq);
+            if ~isempty(obj.RC) && isvalid(obj.RC), obj.RC.addBlock(x, first, acq); end
+        end
+
+        function onRC(obj, rc)
+            % a check was analysed: one readout per channel
+            if ~isvalid(obj) || isempty(obj.Figure) || ~isvalid(obj.Figure), return; end
+            s = strings(0);
+            for r = rc.Results
+                t = r.time; ts = sprintf("%02d:%04.1f", floor(t / 60), mod(t, 60));
+                s(end+1) = sprintf("Ch%d %s at %s\n%s", r.channel, r.mode, ts, readout(r)); %#ok<AGROW>
+            end
+            if rc.Suspended, s(end+1) = "(paused during the protocol)"; end
+            obj.UI.rcInfo.Text = strjoin(s, newline);
+        end
+
         function recordRunPushed(obj)
             if ~isempty(obj.Runner) && isvalid(obj.Runner) && obj.Runner.isRunning()
                 obj.stopProtocol(); return
@@ -292,6 +343,7 @@ classdef EPRig < handle
             obj.Protocols.setRunState(r.State, txt);
             obj.UI.protoInfo.Text = txt;
             if r.State == "idle"
+                if ~isempty(obj.RC) && isvalid(obj.RC) && obj.RC.Suspended, obj.RC.suspend(false); end
                 obj.UI.protoRun.Text = "Run"; obj.UI.protocol.Enable = "on";
                 if ~isempty(r.LastError), obj.status("Protocol stopped: " + r.LastError.message, true);
                 else, obj.status(txt); end
@@ -421,8 +473,9 @@ classdef EPRig < handle
                         "ai", a.aiSecondary, "name", sprintf("ch%d_secondary", a.channel)); end %#ok<AGROW>
             end
             obj.Wiring = w;
-            nRows = 16 + numel(w);
-            c = uigridlayout(g, [nRows 2], RowHeight=repmat({24}, 1, nRows), ColumnWidth={"1x", 90}, RowSpacing=6);
+            nRows = 18 + numel(w);
+            c = uigridlayout(g, [nRows 2], RowHeight=repmat({24}, 1, nRows), ColumnWidth={"1x", 90}, RowSpacing=6, ...
+                Scrollable="on");
             lab = uilabel(c, Text="Save to", FontWeight="bold"); lab.Layout.Column = [1 2];
             obj.UI.saveDir = uieditfield(c, Value=obj.Acq.SaveDir);
             uibutton(c, Text="Browse...", ButtonPushedFcn=@(~, ~) obj.browse());
@@ -446,6 +499,14 @@ classdef EPRig < handle
             obj.UI.autoY = uicheckbox(c, Text="Autoscale Y", Value=true, ...
                 ValueChangedFcn=@(s, ~) obj.setAutoY(s.Value));
             obj.UI.autoY.Layout.Column = [1 2];
+            obj.UI.rcOn = uicheckbox(c, Text="RC check every (s)", Value=false, ...
+                Tooltip="Test pulses while recording, with the Scope tab's pulse size and length; Rs, Rm, Cm are logged", ...
+                ValueChangedFcn=@(s, ~) obj.setRC(s.Value));
+            obj.UI.rcPeriod = uispinner(c, Value=10, Limits=[1 3600], Step=1, ...
+                ValueChangedFcn=@(s, ~) obj.setRCPeriod(s.Value));
+            obj.UI.rcInfo = uilabel(c, Text="", WordWrap="on", VerticalAlignment="top", FontSize=11);
+            obj.UI.rcInfo.Layout.Column = [1 2];
+            c.RowHeight{obj.UI.rcInfo.Layout.Row} = 84;          % two channels, two lines each
             obj.UI.recRun = uibutton(c, "state", Text="Record", FontWeight="bold", ...
                 ValueChangedFcn=@(s, ~) obj.toggleRecord(s.Value));
             obj.UI.recRun.Layout.Column = [1 2];
@@ -501,6 +562,10 @@ classdef EPRig < handle
 
         function setWindow(obj, v)
             if ~isempty(obj.Chart), obj.Chart.WindowSeconds = v; end
+        end
+
+        function setRCPeriod(obj, v)
+            if ~isempty(obj.RC) && isvalid(obj.RC), obj.RC.Period = v; end
         end
 
         function setAutoY(obj, v)

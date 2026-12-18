@@ -220,7 +220,7 @@ classdef EPAcquisition < handle
             n = round(toc(obj.StartTic) * obj.Rate);
             if numel(obj.Lag) >= 30, n = round(n - min(obj.Lag));      % steady callbacks: trust the floor
             elseif ~isempty(obj.Lag), n = round(n - min(0, min(obj.Lag))); end   % first blocks come in a burst, late
-            n = max(n, obj.ScansAcquired);
+            n = max(n, double(obj.ScansAcquired));
         end
 
         function delete(obj)
