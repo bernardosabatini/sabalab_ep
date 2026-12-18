@@ -50,6 +50,57 @@ same amplifier objects, so changes made there are logged in the recording.
 
 ![record](docs/rig_record.png)
 
+**Protocols** builds output patterns and runs them during a recording (`ProtocolsPanel`):
+
+- **Patterns** are named sums of pulse trains. Each train has a delay, number, period,
+  width, amplitude, a step added at each later pulse, and a shape: square, ramp up or ramp
+  down. A pattern has units: `mV` or `pA` for an amplifier command (by mode), `V` or a
+  custom unit for other analog outputs, or `TTL` for a digital line, where trains are ORed.
+  It also has a baseline and a length (0 means the last pulse + 10 ms). The preview shows
+  the sum, with each train dashed.
+- **Sweeps** say which pattern each named output plays. The outputs are
+  `ch1 command`, `ch2 command`, and the **Other outputs** on the Settings tab.
+- **Protocols** list steps: a sweep, its repeats, the interval between sweep starts, and
+  optionally one train field (amplitude, step, width, number, delay or period) that changes
+  by a fixed amount on each repeat, for I-V and F-I families. The preview overlays the
+  family the selected step plays.
+- **Run / Pause / Stop** run a protocol; Stop ends it after the sweep that is playing. The
+  Record tab has a protocol picker and Run too.
+- Problems are listed at the bottom: units that don't fit an output, a sweep longer than
+  its interval, a width over the period, and so on. A protocol with errors doesn't run.
+
+How a run works:
+- A protocol needs a recording in progress.
+- Before anything plays, each sweep is checked against the amplifier: an `mV` pattern plays
+  only in voltage clamp, a `pA` pattern only in current clamp. Commands are converted with
+  Commander's telegraphed command sensitivity, or the settings' value.
+- Each sweep is logged as a `stim` event with:
+  - the protocol, step and repeat;
+  - the changed value;
+  - for each output: its pattern, mode, sensitivity and peak volts.
+  Sweeps are also marked in green on the chart.
+- Sweep starts are software-timed from the protocol start, usually within about 0.1 s.
+  The logged scan is good to a few ms. For sample-exact onsets, set a **Marker line** on
+  the Settings tab and record it as a digital input: it is high during every sweep.
+- The output task is released when the protocol ends, so the scope can use the AOs again.
+
+![protocols](docs/rig_protocols.png)
+
+The library is one JSON file: `config/protocols.json`, not tracked by git, with
+**Load...**, **Save** and **Save as...**. Without it, the tab starts with a few examples.
+Outputs are named, so a library works on any rig with outputs of the same names.
+
+```matlab
+lib = EPLibrary();                                 % config/protocols.json, or the examples
+p = EPPattern.new("IV step", "pA");
+p.trains = EPPattern.train(Delay=100, Width=500, Amplitude=-100);
+lib.put("patterns", p);
+[y, t] = EPPattern.build(p, 10000);                % the waveform, in pA
+lib.plan("IV -100 to +50 pA")                      % every sweep, with its time and value
+r = EPProtocolRunner(Library=lib, Acquisition=acq, Amplifiers=amps);
+r.run("IV -100 to +50 pA");                        % while acq records
+```
+
 ## Quick start (scripting)
 
 ```matlab
@@ -228,6 +279,9 @@ value is used instead.
 - the MultiClamp serial and the data folder;
 - for each amplifier channel: whether it is used, the AI for each output and that AI's
   terminal mode, the command AO, and the VC/IC command sensitivities.
+- **Other outputs** that protocols can drive: a name, an AO or digital line, units and a
+  scale (units per volt, 1 for V). Digital lines take TTL patterns.
+- the **Marker line**: a digital line held high during every protocol sweep.
 
 It checks the wiring as you edit:
 - **Errors**, which block Apply: an AI or AO used twice, or a differential input whose
@@ -274,6 +328,8 @@ cells (2026-12-14, ±10 mV steps):
 
 ```matlab
 cd tests
+testPatterns              % NO HARDWARE: trains, sums, TTL, library JSON, plans, mV/pA -> volts
+testProtocolsPanel        % NO HARDWARE: the Protocols editor driven headless; screenshots
 testAcquisitionHardware   % 3 AI + 3 DI, 4 s, mid-run rollover; checks no scans lost
 testStimulatorHardware    % 0 V launches during recording; drives nothing
 % MODEL CELL ONLY (they change amplifier settings and put them back):
@@ -283,6 +339,7 @@ testMultiClampPanel       % drives the control window while recording; saves a s
 % MODEL CELLS ONLY (drive the command AOs; settings unchanged):
 testRigWindow             % scope on both channels (model-cell values), then record: note, new file, chart
 testRigSettings           % Settings tab: checks, save/load JSON, apply (rebuilds; ch2 scope after)
+testProtocolHardware      % protocol on ch1 in its current mode (small steps): delivered steps, logged onsets, Stop
 % BOTH CHANNELS, any headstage (changes output gains only):
 testMultiClampChannels    % two channels in one session; ch2 on AI2/AI3; 4-AI recording;
                           % channel 2 change found by telegraph

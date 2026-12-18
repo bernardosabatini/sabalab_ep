@@ -99,6 +99,7 @@ classdef EPProtocolRunner < handle
             obj.Columns = cols;
             obj.Stimulator = EPStimulator(Acquisition=obj.Acquisition, AOChannels=cols.ao, DOLines=cols.do, ...
                 MarkerLine=c.markerLine, Verbose=obj.Verbose);
+            obj.Stimulator.prepare();             % building the task takes ~0.3 s: not on the clock
             obj.Protocol = name; obj.Plan = plan; obj.Played = 0; obj.LastError = [];
             obj.Shift = 0; obj.PausedAt = NaN;
             obj.Acquisition.logEvent("protocol", "start " + name, struct("protocol", name, ...
@@ -290,7 +291,10 @@ classdef EPProtocolRunner < handle
 
         function finish(obj, how)
             obj.killTimer();
-            if ~isempty(obj.Stimulator) && isvalid(obj.Stimulator), delete(obj.Stimulator); end
+            if ~isempty(obj.Stimulator) && isvalid(obj.Stimulator)
+                obj.Stimulator.wait(5); pause(0.2);    % let the task's stop event finish before deleting it
+                delete(obj.Stimulator);
+            end
             obj.Stimulator = [];
             d = struct("protocol", obj.Protocol, "played", obj.Played, "of", numel(obj.Plan), "how", how);
             if ~isempty(obj.LastError), d.error = string(obj.LastError.message); end

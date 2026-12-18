@@ -210,7 +210,7 @@ classdef EPLibrary < handle
             for kind = ["patterns", "sweeps", "protocols"]
                 n = obj.names(kind);
                 [u, ~, j] = unique(n);
-                for d = find(accumarray(j(:), 1, [numel(u) 1])' > 1), errs(end+1) = kind + ": two named " + u(d); end %#ok<AGROW>
+                for d = find(accumarray(j(:), 1, [numel(u) 1])' > 1), errs(end+1, 1) = kind + ": two named " + u(d); end %#ok<AGROW>
             end
             for p = obj.Patterns
                 [e, w] = EPPattern.validate(p); errs = [errs; e]; warns = [warns; w]; %#ok<AGROW>
@@ -227,17 +227,17 @@ classdef EPLibrary < handle
             errs = strings(0, 1); warns = strings(0, 1);
             pre = "sweep " + s.name + ": ";
             o = s.outputs([s.outputs.pattern] ~= "");
-            if isempty(o), warns(end+1) = pre + "no patterns"; end
+            if isempty(o), warns(end+1, 1) = pre + "no patterns"; end
             [u, ~, j] = unique([string.empty o.output]);
-            for d = find(accumarray(j(:), 1, [numel(u) 1])' > 1), errs(end+1) = pre + "two patterns on " + u(d); end %#ok<AGROW>
+            for d = find(accumarray(j(:), 1, [numel(u) 1])' > 1), errs(end+1, 1) = pre + "two patterns on " + u(d); end %#ok<AGROW>
             for x = o(:)'
-                if ~ismember(x.pattern, obj.names("patterns")), errs(end+1) = pre + "no pattern named " + x.pattern; continue; end %#ok<AGROW>
+                if ~ismember(x.pattern, obj.names("patterns")), errs(end+1, 1) = pre + "no pattern named " + x.pattern; continue; end %#ok<AGROW>
                 if isempty(outputs), continue; end
                 k = find([outputs.name] == x.output, 1);
-                if isempty(k), warns(end+1) = pre + "this rig has no output named " + x.output; continue; end %#ok<AGROW>
+                if isempty(k), warns(end+1, 1) = pre + "this rig has no output named " + x.output; continue; end %#ok<AGROW>
                 p = obj.pattern(x.pattern);
                 if ~unitsFit(p.units, outputs(k))
-                    errs(end+1) = pre + sprintf("%s is in %s, but %s takes %s", p.name, p.units, x.output, ...
+                    errs(end+1, 1) = pre + sprintf("%s is in %s, but %s takes %s", p.name, p.units, x.output, ...
                         strjoin(EPLibrary.unitsFor(outputs(k)), " or ")); %#ok<AGROW>
                 end
             end
@@ -246,33 +246,33 @@ classdef EPLibrary < handle
         function [errs, warns] = checkProtocol(obj, p)
             errs = strings(0, 1); warns = strings(0, 1);
             pre = "protocol " + p.name + ": ";
-            if isempty(p.steps), warns(end+1) = pre + "no steps"; end
+            if isempty(p.steps), warns(end+1, 1) = pre + "no steps"; end
             for k = 1:numel(p.steps)
                 st = p.steps(k); w = pre + "step " + k + ": ";
-                if ~ismember(st.sweep, obj.names("sweeps")), errs(end+1) = w + "no sweep named " + st.sweep; continue; end %#ok<AGROW>
-                if st.repeats < 1 || st.repeats ~= round(st.repeats), errs(end+1) = w + "repeats must be a whole number >= 1"; end %#ok<AGROW>
-                if st.interval <= 0, errs(end+1) = w + "interval must be > 0"; end %#ok<AGROW>
+                if ~ismember(st.sweep, obj.names("sweeps")), errs(end+1, 1) = w + "no sweep named " + st.sweep; continue; end %#ok<AGROW>
+                if st.repeats < 1 || st.repeats ~= round(st.repeats), errs(end+1, 1) = w + "repeats must be a whole number >= 1"; end %#ok<AGROW>
+                if st.interval <= 0, errs(end+1, 1) = w + "interval must be > 0"; end %#ok<AGROW>
                 sw = obj.sweep(st.sweep);
                 longest = 0;
                 for x = sw.outputs(:)'
                     if ismember(x.pattern, obj.names("patterns")), longest = max(longest, EPPattern.lengthMs(obj.pattern(x.pattern))); end
                 end
                 if longest / 1000 > st.interval
-                    errs(end+1) = w + sprintf("the sweep (%g ms) is longer than the interval (%g s)", longest, st.interval); %#ok<AGROW>
+                    errs(end+1, 1) = w + sprintf("the sweep (%g ms) is longer than the interval (%g s)", longest, st.interval); %#ok<AGROW>
                 end
                 ch = st.change;
                 if ch.pattern == "", continue; end
                 if ~ismember(ch.pattern, [string.empty sw.outputs.pattern])
-                    errs(end+1) = w + "changes " + ch.pattern + ", which sweep " + st.sweep + " does not play"; continue %#ok<AGROW>
+                    errs(end+1, 1) = w + "changes " + ch.pattern + ", which sweep " + st.sweep + " does not play"; continue %#ok<AGROW>
                 end
-                if ~ismember(ch.field, EPPattern.ChangeFields), errs(end+1) = w + "cannot change " + ch.field; continue; end %#ok<AGROW>
+                if ~ismember(ch.field, EPPattern.ChangeFields), errs(end+1, 1) = w + "cannot change " + ch.field; continue; end %#ok<AGROW>
                 p0 = obj.pattern(ch.pattern);
-                if ch.train < 1 || ch.train > numel(p0.trains), errs(end+1) = w + ch.pattern + " has no train " + ch.train; continue; end %#ok<AGROW>
+                if ch.train < 1 || ch.train > numel(p0.trains), errs(end+1, 1) = w + ch.pattern + " has no train " + ch.train; continue; end %#ok<AGROW>
                 last = EPPattern.change(p0, ch.train, ch.field, (st.repeats - 1) * ch.step);
                 [e, ~] = EPPattern.validate(last);
                 errs = [errs; w + "at the last repeat, " + e]; %#ok<AGROW>
                 if EPPattern.lengthMs(last) / 1000 > st.interval
-                    errs(end+1) = w + "at the last repeat the sweep is longer than the interval"; %#ok<AGROW>
+                    errs(end+1, 1) = w + "at the last repeat the sweep is longer than the interval"; %#ok<AGROW>
                 end
             end
         end

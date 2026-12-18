@@ -104,6 +104,7 @@ classdef EPAcquisition < handle
         HookErrorCount = 0
         LastBlockTic = []
         StartTic = []
+        Lag = []                                 % recent callback lags (scans): hardware count vs wall clock
         Amps = struct([])                        % per amplifier: ai, state, scale, units, signal
         AmpListeners = {}
         LastPollTic = []
@@ -131,7 +132,7 @@ classdef EPAcquisition < handle
             obj.LastError = [];
             obj.HookErrorCount = 0;
             obj.ChannelHistory = obj.ChannelHistory([]);
-            obj.LastBlockTic = []; obj.StartTic = [];
+            obj.LastBlockTic = []; obj.StartTic = []; obj.Lag = [];
             obj.RollQ = obj.RollQ([]);
             obj.SessionStart = datetime("now", "Format", "yyyy-MM-dd HH:mm:ss.SSS");
             obj.SessionName = obj.BaseName + "_" + string(obj.SessionStart, "yyyyMMdd_HHmmss");
@@ -206,17 +207,20 @@ classdef EPAcquisition < handle
 
         function n = currentScanEstimate(obj)
             %CURRENTSCANESTIMATE Scans acquired by hardware so far (includes those not yet written).
-            %   Interpolates from the wall-clock time of the last delivered block,
-            %   so it is good to a few ms rather than to one block.
-            %   Before the first block arrives (the toolbox can take ~2 s to
-            %   deliver it) it counts from the moment the hardware started.
+            %   Wall-clock time since start, less the smallest delay seen
+            %   between the hardware acquiring a block and MATLAB being told
+            %   (over the last 100 blocks, which also follows clock drift).
+            %   The delay can only be overestimated, so its minimum is close
+            %   to the true one: the estimate stays good to a few ms even when
+            %   callbacks run late because MATLAB is busy (e.g. drawing).
+            %   The first blocks arrive late and in a burst, so the floor is
+            %   only trusted after 30 blocks; until then, time since start.
             n = obj.ScansAcquired;
-            if ~obj.IsRunning, return; end
-            if ~isempty(obj.LastBlockTic)
-                n = obj.ScansAcquired + round(toc(obj.LastBlockTic) * obj.Rate);
-            elseif ~isempty(obj.StartTic)
-                n = round(toc(obj.StartTic) * obj.Rate);
-            end
+            if ~obj.IsRunning || isempty(obj.StartTic), return; end
+            n = round(toc(obj.StartTic) * obj.Rate);
+            if numel(obj.Lag) >= 30, n = round(n - min(obj.Lag));      % steady callbacks: trust the floor
+            elseif ~isempty(obj.Lag), n = round(n - min(0, min(obj.Lag))); end   % first blocks come in a burst, late
+            n = max(n, obj.ScansAcquired);
         end
 
         function delete(obj)
@@ -255,6 +259,10 @@ classdef EPAcquisition < handle
         end
 
         function onScans(obj, src)
+            if ~isempty(obj.StartTic)        % for currentScanEstimate
+                lag = toc(obj.StartTic) * obj.Rate - (obj.ScansAcquired + src.NumScansAvailable);
+                obj.Lag = [obj.Lag(max(1, end - 98):end) lag];
+            end
             try
                 obj.drain(src);
             catch e

@@ -137,26 +137,26 @@ classdef EPPattern
             %VALIDATE Problems with one pattern: errors block playing it.
             errs = strings(0, 1); warns = strings(0, 1);
             pre = "pattern " + p.name + ": ";
-            if strtrim(p.name) == "", errs(end+1) = "a pattern has no name"; end
-            if strtrim(p.units) == "", errs(end+1) = pre + "no units"; end
-            if isempty(p.trains), warns(end+1) = pre + "no trains (baseline only)"; end
+            if strtrim(p.name) == "", errs(end+1, 1) = "a pattern has no name"; end
+            if strtrim(p.units) == "", errs(end+1, 1) = pre + "no units"; end
+            if isempty(p.trains), warns(end+1, 1) = pre + "no trains (baseline only)"; end
             for k = 1:numel(p.trains)
                 t = p.trains(k);
                 w = pre + "train " + k + ": ";
-                if ~ismember(t.shape, EPPattern.Shapes), errs(end+1) = w + "unknown shape " + t.shape; end %#ok<AGROW>
-                if t.delay < 0, errs(end+1) = w + "delay is negative"; end %#ok<AGROW>
-                if t.number < 0 || t.number ~= round(t.number), errs(end+1) = w + "number must be a whole number >= 0"; end %#ok<AGROW>
-                if t.width <= 0, errs(end+1) = w + "width must be > 0"; end %#ok<AGROW>
+                if ~ismember(t.shape, EPPattern.Shapes), errs(end+1, 1) = w + "unknown shape " + t.shape; end %#ok<AGROW>
+                if t.delay < 0, errs(end+1, 1) = w + "delay is negative"; end %#ok<AGROW>
+                if t.number < 0 || t.number ~= round(t.number), errs(end+1, 1) = w + "number must be a whole number >= 0"; end %#ok<AGROW>
+                if t.width <= 0, errs(end+1, 1) = w + "width must be > 0"; end %#ok<AGROW>
                 if t.number > 1 && t.width >= t.period
-                    errs(end+1) = w + sprintf("width (%g ms) must be under the period (%g ms)", t.width, t.period); %#ok<AGROW>
+                    errs(end+1, 1) = w + sprintf("width (%g ms) must be under the period (%g ms)", t.width, t.period); %#ok<AGROW>
                 end
-                if t.number > 1 && t.period <= 0, errs(end+1) = w + "period must be > 0"; end %#ok<AGROW>
+                if t.number > 1 && t.period <= 0, errs(end+1, 1) = w + "period must be > 0"; end %#ok<AGROW>
                 if p.length > 0 && t.number >= 1 && t.delay + (t.number - 1) * t.period + t.width > p.length
-                    warns(end+1) = w + "runs past the pattern's length and is cut"; %#ok<AGROW>
+                    warns(end+1, 1) = w + "runs past the pattern's length and is cut"; %#ok<AGROW>
                 end
             end
-            if p.length < 0, errs(end+1) = pre + "length is negative"; end
-            if EPPattern.isDigital(p) && p.baseline ~= 0, warns(end+1) = pre + "baseline is ignored for TTL"; end
+            if p.length < 0, errs(end+1, 1) = pre + "length is negative"; end
+            if EPPattern.isDigital(p) && p.baseline ~= 0, warns(end+1, 1) = pre + "baseline is ignored for TTL"; end
         end
 
         function s = describe(p, rate)
@@ -167,7 +167,7 @@ classdef EPPattern
                 s = sprintf("%g ms, %d pulse(s), high %.1f ms in all", EPPattern.lengthMs(p), ...
                     sum(diff([0; y]) > 0), sum(y) / rate * 1e3);
             else
-                s = sprintf("%g ms, from %g to %g %s", EPPattern.lengthMs(p), min(y), max(y), p.units);
+                s = sprintf("%g ms, from %.4g to %.4g %s", EPPattern.lengthMs(p), min(y), max(y), p.units);
             end
         end
 

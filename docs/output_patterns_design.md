@@ -1,4 +1,4 @@
-# Output patterns: design (draft for review)
+# Output patterns: design (built 2026-12-18)
 
 Choices so far:
 - Amplifier commands are entered in mV or pA depending on the mode.
@@ -93,10 +93,13 @@ A **Protocols** tab in `EPRig` with three linked editors:
 The Record tab gets a **Protocol** dropdown and Run button, so a protocol can start
 without leaving the chart.
 
-## Open questions
+## Open questions, as built
 
-1. Should sweeps also allow a sweep-level offset (e.g. hold at −80 mV for the whole sweep)
-   on top of the amplifier's holding?
-2. Should a protocol be able to change amplifier settings between steps (VC → IC), or are
-   those manual?
-3. Should the per-repeat change be one parameter per step, or any number of them?
+1. Sweep-level offset: not added. A pattern's baseline already sets a level for its whole
+   sweep on top of the holding.
+2. Amplifier settings between steps: manual. Each sweep is checked against the mode the
+   amplifier is in, and a protocol whose pattern doesn't fit refuses to start.
+3. Per-repeat change: one field of one train per step.
+
+Code: `EPPattern`, `EPLibrary`, `EPProtocolRunner`, `ProtocolsPanel`, `rigOutputs`; tests
+`testPatterns`, `testProtocolsPanel`, `testProtocolHardware`.

@@ -23,6 +23,13 @@ classdef EPRig < handle
     %   (RigSettingsPanel); load and save them as JSON, and Apply to make them
     %   the active settings that rigConfig reads.
     %
+    %   Protocols tab: output patterns (sums of pulse trains), sweeps (which
+    %   pattern each output plays) and protocols (sweeps with repeats,
+    %   intervals and a per-repeat change), saved as one JSON library
+    %   (ProtocolsPanel, EPLibrary). A protocol runs during a recording
+    %   (EPProtocolRunner) and every sweep is logged in it; the Record tab
+    %   has a protocol picker and Run / Stop too.
+    %
     %   "Amplifier..." opens MultiClampPanel on the same amplifier objects, so
     %   changes made there are logged in the recording.
 
@@ -34,6 +41,9 @@ classdef EPRig < handle
         Chart = []
         Panel = []
         Settings = []                % RigSettingsPanel on the Settings tab
+        Library = []                 % EPLibrary: patterns, sweeps, protocols
+        Protocols = []               % ProtocolsPanel on the Protocols tab
+        Runner = []                  % EPProtocolRunner
     end
 
     properties (Access = private)
@@ -127,7 +137,41 @@ classdef EPRig < handle
             obj.status("Recording to " + a.SaveDir);
         end
 
+        function runProtocol(obj, name)
+            %RUNPROTOCOL Start a protocol from the library (needs a recording).
+            if ~isempty(obj.Protocols), obj.Library = obj.Protocols.Library; end
+            if ~obj.Acq.IsRunning
+                error("EPRig:recording", "Start recording first (Record tab): protocols are logged against the recording.");
+            end
+            if ~isempty(obj.Runner) && obj.Runner.isRunning()
+                error("EPRig:protocol", "Protocol %s is still running.", obj.Runner.Protocol);
+            end
+            if isempty(obj.Runner) || ~isvalid(obj.Runner)
+                obj.Runner = EPProtocolRunner(Library=obj.Library, Acquisition=obj.Acq, ...
+                    Amplifiers=obj.Amplifiers, StatusFcn=@(r) obj.onProtocol(r));
+            end
+            obj.Runner.Library = obj.Library;
+            obj.Runner.Config = [];               % the active settings, read at run
+            obj.Runner.run(name);
+            if ~isempty(obj.Chart), obj.Chart.mark(obj.Acq.currentScanEstimate(), "protocol " + name, "note"); end
+            obj.status("Protocol " + name + " started.");
+        end
+
+        function stopProtocol(obj)
+            %STOPPROTOCOL End the protocol after the sweep that is playing.
+            if ~isempty(obj.Runner) && isvalid(obj.Runner), obj.Runner.stop(); end
+        end
+
+        function pauseProtocol(obj)
+            %PAUSEPROTOCOL Pause, or resume if paused.
+            if isempty(obj.Runner) || ~isvalid(obj.Runner), return; end
+            if obj.Runner.State == "paused", obj.Runner.resume(); else, obj.Runner.pause(); end
+        end
+
         function stopRecording(obj)
+            if ~isempty(obj.Runner) && isvalid(obj.Runner) && obj.Runner.isRunning()
+                obj.Runner.abort();
+            end
             if obj.Acq.IsRunning, obj.Acq.stop(); end
             obj.UI.recRun.Value = false; obj.UI.recRun.Text = "Record";
             obj.UI.recRun.BackgroundColor = [0.96 0.96 0.96];
@@ -165,6 +209,8 @@ classdef EPRig < handle
         function delete(obj)
             if ~isempty(obj.Timer) && isvalid(obj.Timer), stop(obj.Timer); delete(obj.Timer); end
             try, obj.Scope.stop(); catch, end
+            if ~isempty(obj.Runner) && isvalid(obj.Runner), try, obj.Runner.abort(); catch, end, delete(obj.Runner); end
+            if ~isempty(obj.Protocols) && isvalid(obj.Protocols), delete(obj.Protocols); end
             try, if obj.Acq.IsRunning, obj.Acq.stop(); end, catch, end
             if ~isempty(obj.Panel) && isvalid(obj.Panel), delete(obj.Panel); end
             if ~isempty(obj.Settings) && isvalid(obj.Settings), delete(obj.Settings); end
@@ -191,11 +237,22 @@ classdef EPRig < handle
             obj.UI.tabs = tg;
             obj.UI.scopeTab = uitab(tg, Title="Scope");
             obj.UI.recordTab = uitab(tg, Title="Record");
+            obj.UI.protocolsTab = uitab(tg, Title="Protocols");
             obj.UI.settingsTab = uitab(tg, Title="Settings");
             tg.SelectionChangedFcn = @(~, e) obj.onTab(e.NewValue);
             obj.UI.status = uilabel(g, Text="", FontColor=[0.3 0.3 0.3]);
+            try
+                obj.Library = EPLibrary();
+            catch e
+                obj.Library = EPLibrary("example");
+                warning("EPRig:library", "Could not read %s: %s", EPLibrary.defaultFile(), e.message);
+            end
             obj.buildScope(obj.UI.scopeTab);
             obj.buildRecord(obj.UI.recordTab);
+            obj.Protocols = ProtocolsPanel(obj.UI.protocolsTab, Library=obj.Library, ...
+                RunFcn=@(name) obj.runProtocol(name), PauseFcn=@() obj.pauseProtocol(), ...
+                StopFcn=@() obj.stopProtocol(), ChangedFcn=@() obj.fillProtocolList());
+            obj.fillProtocolList();
             obj.Settings = RigSettingsPanel(obj.UI.settingsTab, ApplyFcn=@(c) obj.applySettings(c), ...
                 CanApplyFcn=@() obj.busyReason());
             obj.showRigInfo();
@@ -204,6 +261,48 @@ classdef EPRig < handle
         function why = busyReason(obj)
             why = "";
             if obj.Acq.IsRunning, why = "stop recording first"; end
+        end
+
+        function fillProtocolList(obj)
+            % the Record tab's protocol picker follows the library
+            if ~isempty(obj.Protocols) && isvalid(obj.Protocols), obj.Library = obj.Protocols.Library; end   % Load... replaces it
+            if ~isfield(obj.UI, "protocol") || ~isvalid(obj.UI.protocol), return; end
+            n = obj.Library.names("protocols");
+            v = string(obj.UI.protocol.Value);
+            if isempty(n), obj.UI.protocol.Items = "(no protocols)"; obj.UI.protocol.ItemsData = ""; obj.UI.protocol.Value = ""; return; end
+            obj.UI.protocol.Items = n; obj.UI.protocol.ItemsData = n;
+            if ismember(v, n), obj.UI.protocol.Value = v; else, obj.UI.protocol.Value = n(1); end
+        end
+
+        function recordRunPushed(obj)
+            if ~isempty(obj.Runner) && isvalid(obj.Runner) && obj.Runner.isRunning()
+                obj.stopProtocol(); return
+            end
+            try
+                obj.runProtocol(string(obj.UI.protocol.Value));
+            catch e
+                obj.status("Protocol: " + e.message, true);
+            end
+        end
+
+        function onProtocol(obj, r)
+            % runner state changed or a sweep started
+            if ~isvalid(obj) || isempty(obj.Figure) || ~isvalid(obj.Figure), return; end
+            txt = r.progress();
+            obj.Protocols.setRunState(r.State, txt);
+            obj.UI.protoInfo.Text = txt;
+            if r.State == "idle"
+                obj.UI.protoRun.Text = "Run"; obj.UI.protocol.Enable = "on";
+                if ~isempty(r.LastError), obj.status("Protocol stopped: " + r.LastError.message, true);
+                else, obj.status(txt); end
+            else
+                obj.UI.protoRun.Text = "Stop protocol"; obj.UI.protocol.Enable = "off";
+            end
+            if r.Played > 0 && r.State ~= "idle" && ~isempty(obj.Chart) && isfield(obj.UI, "lastPlayed") && obj.UI.lastPlayed ~= r.Played
+                e = r.Plan(r.Played);
+                obj.Chart.mark(obj.Acq.currentScanEstimate(), sprintf("%d.%d", e.step, e.repeat), "stim");
+            end
+            obj.UI.lastPlayed = r.Played;
         end
 
         function applySettings(obj, c)
@@ -223,11 +322,15 @@ classdef EPRig < handle
             obj.Scope.UpdateFcn = @(s, r) obj.onScope(r);
             obj.Acq.Amplifier = obj.Amplifiers;
             obj.Acq.SaveDir = c.dataDir;
+            if ~isempty(obj.Runner) && isvalid(obj.Runner), delete(obj.Runner); end
+            obj.Runner = [];                 % made again with the new amplifiers at the next run
+            obj.Protocols.refreshAll();      % outputs may have changed
             if ~isempty(obj.Chart), delete(obj.Chart); obj.Chart = []; end
             delete(obj.UI.scopeTab.Children);
             delete(obj.UI.recordTab.Children);
             obj.buildScope(obj.UI.scopeTab);
             obj.buildRecord(obj.UI.recordTab);
+            obj.fillProtocolList();
             obj.showRigInfo();
             obj.status("Settings applied.");
         end
@@ -318,7 +421,7 @@ classdef EPRig < handle
                         "ai", a.aiSecondary, "name", sprintf("ch%d_secondary", a.channel)); end %#ok<AGROW>
             end
             obj.Wiring = w;
-            nRows = 13 + numel(w);
+            nRows = 16 + numel(w);
             c = uigridlayout(g, [nRows 2], RowHeight=repmat({24}, 1, nRows), ColumnWidth={"1x", 90}, RowSpacing=6);
             lab = uilabel(c, Text="Save to", FontWeight="bold"); lab.Layout.Column = [1 2];
             obj.UI.saveDir = uieditfield(c, Value=obj.Acq.SaveDir);
@@ -352,6 +455,11 @@ classdef EPRig < handle
             obj.UI.note = uieditfield(c, Value="", Placeholder="note", ...
                 ValueChangedFcn=@(~, ~) obj.addNote());
             obj.UI.markBtn = uibutton(c, Text="Mark", Enable="off", ButtonPushedFcn=@(~, ~) obj.addNote());
+            lab = uilabel(c, Text="Protocol", FontWeight="bold"); lab.Layout.Column = [1 2];
+            obj.UI.protocol = uidropdown(c, Items="(no protocols)", ItemsData="");
+            obj.UI.protoRun = uibutton(c, Text="Run", ButtonPushedFcn=@(~, ~) obj.recordRunPushed());
+            obj.UI.protoInfo = uilabel(c, Text="", FontColor=[0 0.4 0.7], WordWrap="on");
+            obj.UI.protoInfo.Layout.Column = [1 2];
             obj.UI.fileInfo = uilabel(c, Text="", WordWrap="on", FontColor=[0.3 0.3 0.3]);
             obj.UI.fileInfo.Layout.Column = [1 2];
             obj.UI.chartPanel = uipanel(g, BorderType="none");
@@ -437,6 +545,7 @@ classdef EPRig < handle
 
         function tick(obj)
             if ~isvalid(obj) || isempty(obj.Figure) || ~isvalid(obj.Figure), return; end
+            if ~isempty(obj.Runner) && isvalid(obj.Runner) && obj.Runner.isRunning(), obj.onProtocol(obj.Runner); end
             a = obj.Acq;
             if a.IsRunning
                 t = a.currentScanEstimate() / a.Rate;

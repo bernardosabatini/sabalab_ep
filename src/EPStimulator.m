@@ -52,6 +52,11 @@ classdef EPStimulator < handle
             end
         end
 
+        function prepare(obj)
+            %PREPARE Build the output task now, so the first play starts without delay.
+            obj.getDaq();
+        end
+
         function tf = isBusy(obj)
             tf = ~isempty(obj.Daq) && isvalid(obj.Daq) && obj.Daq.Running;
         end

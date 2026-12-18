@@ -10,3 +10,4 @@ slprj/
 build/
 # active rig settings (written by the Settings tab; each rig keeps its own)
 config/rig.json
+config/protocols.json

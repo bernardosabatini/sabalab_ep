@@ -90,7 +90,7 @@ classdef EPChart < handle
                 kind (1,1) string = "note"
             end
             if isempty(obj.Axes), return; end
-            colors = struct("note", [0.85 0.33 0.1], "file", [0.5 0.5 0.5], "amplifier", [0 0.45 0.74]);
+            colors = struct("note", [0.85 0.33 0.1], "file", [0.5 0.5 0.5], "amplifier", [0 0.45 0.74], "stim", [0.1 0.6 0.2]);
             if isfield(colors, kind), col = colors.(kind); else, col = [0 0 0]; end
             hs = gobjects(1, numel(obj.Axes));
             for k = 1:numel(obj.Axes)

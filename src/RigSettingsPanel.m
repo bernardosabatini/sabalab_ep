@@ -7,7 +7,9 @@ classdef RigSettingsPanel < handle
     %   serial from the connected boards), the MultiClamp serial, the data
     %   folder, and for each amplifier channel the AIs that record its primary
     %   and secondary outputs (with each AI's terminal mode), the AO that drives
-    %   its command and its command sensitivities.
+    %   its command and its command sensitivities; then the other outputs that
+    %   protocols can drive (name, AO or digital line, units, scale) and the
+    %   marker line raised during every protocol sweep.
     %     Load...   read a settings JSON into the form
     %     Save as...  write the form to a JSON (saveRigConfig)
     %     Defaults  the built-in defaults (rigConfig("defaults"))
@@ -78,6 +80,7 @@ classdef RigSettingsPanel < handle
             for f = string(fieldnames(c.aiTerminal))'
                 if ~ismember(str2double(extractAfter(f, "ai")), used), obj.Extra.(f) = c.aiTerminal.(f); end
             end
+            obj.setOutputs(c);
             obj.Source = string(c.source);
             obj.UI.source.Text = "Settings: " + obj.Source;
             obj.enableRows();
@@ -102,6 +105,8 @@ classdef RigSettingsPanel < handle
                 if ~isnan(pri) && row.priTerm.Value ~= "Differential", c.aiTerminal.("ai" + pri) = string(row.priTerm.Value); end
                 if ~isnan(sec) && row.secTerm.Value ~= "Differential", c.aiTerminal.("ai" + sec) = string(row.secTerm.Value); end
             end
+            c.outputs = obj.tableOutputs();
+            c.markerLine = string(obj.UI.marker.Value);
             c.source = obj.Source;
         end
 
@@ -181,7 +186,7 @@ classdef RigSettingsPanel < handle
             errs = strings(0, 1); warns = strings(0, 1);
             k = find(devs.Serial == c.niSerial, 1);
             if isempty(k)
-                warns(end+1) = "board " + c.niSerial + " is not connected";
+                warns(end+1, 1) = "board " + c.niSerial + " is not connected";
                 aiNames = "ai" + (0:31); aoNames = "ao" + (0:3);
             else
                 aiNames = devs.AI{k}; aoNames = devs.AO{k};
@@ -195,36 +200,66 @@ classdef RigSettingsPanel < handle
             end
             [u, ~, j] = unique(ai);
             for d = find(accumarray(j(:), 1)' > 1)
-                errs(end+1) = sprintf("AI%d is used by %s", u(d), strjoin(who(ai == u(d)), " and ")); %#ok<AGROW>
+                errs(end+1, 1) = sprintf("AI%d is used by %s", u(d), strjoin(who(ai == u(d)), " and ")); %#ok<AGROW>
             end
             for n = unique(ai)
-                if ~ismember("ai" + n, aiNames), warns(end+1) = sprintf("AI%d is not on this board", n); end %#ok<AGROW>
+                if ~ismember("ai" + n, aiNames), warns(end+1, 1) = sprintf("AI%d is not on this board", n); end %#ok<AGROW>
                 tc = "Differential";
                 if isfield(c.aiTerminal, "ai" + n), tc = c.aiTerminal.("ai" + n); end
                 if tc ~= "Differential", continue; end
                 if mod(n, 16) >= 8
-                    errs(end+1) = sprintf("AI%d is the negative input of AI%d: read it single-ended", n, n - 8); %#ok<AGROW>
+                    errs(end+1, 1) = sprintf("AI%d is the negative input of AI%d: read it single-ended", n, n - 8); %#ok<AGROW>
                 elseif ismember(n + 8, ai)
-                    errs(end+1) = sprintf("AI%d (differential) uses AI%d as its negative input, but AI%d is in use", n, n + 8, n + 8); %#ok<AGROW>
+                    errs(end+1, 1) = sprintf("AI%d (differential) uses AI%d as its negative input, but AI%d is in use", n, n + 8, n + 8); %#ok<AGROW>
                 end
             end
             ao = [c.amp.aoCommand]; ao = ao(ao ~= "");
             [u, ~, j] = unique(ao);
             for d = find(accumarray(j(:), 1)' > 1)
-                errs(end+1) = upper(u(d)) + " drives more than one channel"; %#ok<AGROW>
+                errs(end+1, 1) = upper(u(d)) + " drives more than one channel"; %#ok<AGROW>
             end
             for o = unique(ao)
-                if ~ismember(o, aoNames), warns(end+1) = upper(o) + " is not on this board"; end %#ok<AGROW>
+                if ~ismember(o, aoNames), warns(end+1, 1) = upper(o) + " is not on this board"; end %#ok<AGROW>
             end
-            if c.ampSerial == "", warns(end+1) = "no MultiClamp serial: the first 700B found is used"; end
+            if c.ampSerial == "", warns(end+1, 1) = "no MultiClamp serial: the first 700B found is used"; end
+            % other outputs and the marker line
+            if ~isfield(c, "outputs"), return; end
+            if isempty(k), lines = "port0/line" + (0:15); else, lines = devs.Lines{k}; end
+            taken = ao(:)';
+            names = string([c.amp.channel]); names = "ch" + names + " command";
+            mk = ""; if isfield(c, "markerLine"), mk = c.markerLine; end
+            for x = c.outputs
+                w = "output " + x.name + ": ";
+                if x.name == "", errs(end+1, 1) = "an output (" + x.line + ") has no name"; w = "output on " + x.line + ": "; end %#ok<AGROW>
+                if ismember(x.name, names), errs(end+1, 1) = w + "that name is an amplifier command's"; end %#ok<AGROW>
+                if ~ismember(x.name, names), names(end+1) = x.name; end %#ok<AGROW>
+                if x.line == "", errs(end+1, 1) = w + "no line"; continue; end %#ok<AGROW>
+                if ismember(x.line, taken), errs(end+1, 1) = w + upper(x.line) + " is already in use"; end %#ok<AGROW>
+                if x.line == mk, errs(end+1, 1) = w + x.line + " is the marker line"; end %#ok<AGROW>
+                taken(end+1) = x.line; %#ok<AGROW>
+                if startsWith(x.line, "port")
+                    if ~ismember(x.line, lines), warns(end+1, 1) = w + x.line + " is not on this board"; end %#ok<AGROW>
+                elseif startsWith(x.line, "ao")
+                    if ~ismember(x.line, aoNames), warns(end+1, 1) = w + upper(x.line) + " is not on this board"; end %#ok<AGROW>
+                    if ~(x.scale > 0), errs(end+1, 1) = w + "scale must be > 0"; end %#ok<AGROW>
+                    if upper(x.units) == "TTL", errs(end+1, 1) = w + "TTL needs a digital line"; end %#ok<AGROW>
+                else
+                    errs(end+1, 1) = w + "line must be an AO (ao2) or a digital line (port0/line1)"; %#ok<AGROW>
+                end
+            end
+            [u, ~, j] = unique(names);
+            for d = find(accumarray(j(:), 1, [numel(u) 1])' > 1)
+                if u(d) ~= "", errs(end+1, 1) = "two outputs are named " + u(d); end %#ok<AGROW>
+            end
+            if mk ~= "" && ~startsWith(mk, "port"), errs(end+1, 1) = "the marker line must be a digital line"; end
         end
     end
 
     methods (Access = private)
         function build(obj, parent)
             g = uigridlayout(parent, [2 1], RowHeight={"fit", "1x"}, Padding=[12 12 12 12], RowSpacing=10);
-            top = uigridlayout(g, [9 4], ColumnWidth={150, 420, 110, "1x"}, ...
-                RowHeight={24, 30, 24, 24, 24, 24, 24, 24, 44}, Padding=[0 0 0 0], RowSpacing=8);
+            top = uigridlayout(g, [12 4], ColumnWidth={150, 420, 110, "1x"}, ...
+                RowHeight={24, 30, 24, 24, 24, 24, 24, 24, 44, 24, 130, 24}, Padding=[0 0 0 0], RowSpacing=8);
             obj.UI.source = uilabel(top, Text="", FontWeight="bold"); obj.UI.source.Layout.Column = [1 4];
             bar = uigridlayout(top, [1 5], ColumnWidth={100, 100, 100, 100, "1x"}, Padding=[0 0 0 0]);
             bar.Layout.Column = [1 4];
@@ -274,6 +309,28 @@ classdef RigSettingsPanel < handle
                 "Command sensitivities are Commander's External Command settings; while Commander is " + ...
                 "running, its telegraphed value is used instead.");
             note.Layout.Row = 9; note.Layout.Column = [1 4];
+
+            % other outputs (stimulators, TTL lines) and the marker line
+            uilabel(top, Text="Other outputs", FontWeight="bold");
+            ob = uigridlayout(top, [1 3], ColumnWidth={80, 80, "1x"}, Padding=[0 0 0 0]);
+            ob.Layout.Column = 2;
+            uibutton(ob, Text="Add", ButtonPushedFcn=@(~, ~) obj.addOutput());
+            uibutton(ob, Text="Remove", ButtonPushedFcn=@(~, ~) obj.removeOutput());
+            sp = uilabel(top, Text=""); sp.Layout.Column = [3 4];
+            obj.UI.outputs = uitable(top, ColumnName=["Name", "Line", "Units", "Scale (units/V)"], ...
+                ColumnEditable=true, ColumnWidth={190, 140, 110, "auto"}, RowName={}, ...
+                Data=cell(0, 4), CellEditCallback=@(~, ~) obj.edited(), SelectionType="row");
+            obj.UI.outputs.Layout.Row = 11; obj.UI.outputs.Layout.Column = [1 2];
+            onote = uilabel(top, WordWrap="on", VerticalAlignment="top", FontColor=[0.35 0.35 0.35], Text= ...
+                "Outputs that protocols can drive besides the amplifier commands (named ""ch1 command"", " + ...
+                """ch2 command""). An AO line takes patterns in its units, converted to volts by dividing " + ...
+                "by the scale (1 for V). A digital line (portN/lineM) takes TTL patterns.");
+            onote.Layout.Row = 11; onote.Layout.Column = [3 4];
+            uilabel(top, Text="Marker line", FontWeight="bold");
+            obj.UI.marker = uidropdown(top, Items="none", ItemsData="", ValueChangedFcn=@(~, ~) obj.edited());
+            mnote = uilabel(top, WordWrap="on", FontColor=[0.35 0.35 0.35], Text= ...
+                "High during every protocol sweep: record it as a digital input for sample-exact onsets.");
+            mnote.Layout.Column = [3 4];
             obj.UI.check = uilabel(g, Text="", WordWrap="on", VerticalAlignment="top", FontSize=13);
         end
 
@@ -311,6 +368,61 @@ classdef RigSettingsPanel < handle
                 row.ao.Items = ["none", upper(ao)]; row.ao.ItemsData = ["", ao];
                 if ismember(v, row.ao.ItemsData), row.ao.Value = v; else, row.ao.Value = ""; end
             end
+            % other outputs: any AO or digital line; marker: digital lines
+            if isempty(k), dl = "port0/line" + (0:15); else, dl = obj.Devices.Lines{k}; end
+            obj.UI.outputs.ColumnFormat = {'char', cellstr([ao, dl]), 'char', 'numeric'};
+            v = string(obj.UI.marker.Value);
+            obj.UI.marker.Items = ["none", dl]; obj.UI.marker.ItemsData = ["", dl];
+            if ismember(v, obj.UI.marker.ItemsData), obj.UI.marker.Value = v; else, obj.UI.marker.Value = ""; end
+        end
+
+        function setOutputs(obj, c)
+            o = struct("name", {}, "line", {}, "units", {}, "scale", {});
+            if isfield(c, "outputs"), o = c.outputs; end
+            d = cell(numel(o), 4);
+            for k = 1:numel(o)
+                d(k, :) = {char(o(k).name), char(o(k).line), char(o(k).units), o(k).scale};
+            end
+            obj.UI.outputs.Data = d;
+            m = ""; if isfield(c, "markerLine"), m = c.markerLine; end
+            if ~ismember(m, obj.UI.marker.ItemsData)       % keep a line the board list lacks
+                obj.UI.marker.Items = [obj.UI.marker.Items, m]; obj.UI.marker.ItemsData = [obj.UI.marker.ItemsData, m];
+            end
+            obj.UI.marker.Value = m;
+        end
+
+        function o = tableOutputs(obj)
+            o = struct("name", {}, "line", {}, "units", {}, "scale", {});
+            d = obj.UI.outputs.Data;
+            for k = 1:size(d, 1)
+                name = strtrim(string(d{k, 1})); line = lower(strtrim(string(d{k, 2})));
+                if name == "" && line == "", continue; end
+                units = strtrim(string(d{k, 3})); scale = double(d{k, 4});
+                if startsWith(line, "port"), units = "TTL"; elseif units == "", units = "V"; end
+                if isempty(scale) || isnan(scale), scale = 1; end
+                o(end+1) = struct("name", name, "line", line, "units", units, "scale", scale); %#ok<AGROW>
+            end
+        end
+
+        function addOutput(obj)
+            d = obj.UI.outputs.Data;
+            used = string(d(:, 2));
+            c = obj.getConfig(); used = [used; [c.amp.aoCommand]'];
+            free = setdiff("ao" + (0:3), used, "stable");
+            line = "port0/line1"; units = 'TTL';
+            if ~isempty(free), line = free(1); units = 'V'; end
+            obj.UI.outputs.Data = [d; {sprintf('stim %d', size(d, 1) + 1), char(line), units, 1}];
+            obj.edited();
+        end
+
+        function removeOutput(obj)
+            d = obj.UI.outputs.Data;
+            if isempty(d), return; end
+            r = obj.UI.outputs.Selection;
+            if isempty(r), r = size(d, 1); end
+            d(unique(r(:, 1)), :) = [];
+            obj.UI.outputs.Data = d;
+            obj.edited();
         end
 
         function enableRows(obj)
