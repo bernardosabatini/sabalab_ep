@@ -348,8 +348,10 @@
         end
 
         function n = telegraphCount(obj)
-            %TELEGRAPHCOUNT Telegraph packets received from Commander for this channel.
-            %   Commander sends one whenever mode, an output's signal, gain or
+            %TELEGRAPHCOUNT Distinct telegraph states received from Commander for this channel.
+            %   The listener asks Commander for every subscribed channel's packet
+            %   every 250 ms (Commander does not always push changes) and counts a
+            %   packet only when its contents differ. A packet carries mode, an output's signal, gain or
             %   low-pass, whole-cell compensation or the external command
             %   sensitivity changes, so a new count means the recording state
             %   changed. Reading it costs nothing and needs no channel selection.

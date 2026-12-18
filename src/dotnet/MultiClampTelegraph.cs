@@ -1,7 +1,11 @@
-// Listener for MultiClamp Commander telegraphs (Telegraph SDK, "MCTG"). Commander pushes a
-// packet for a channel whenever its mode, output signals, gains, filters, scale factors,
-// external command sensitivity or membrane capacitance change, for every subscribed channel,
-// without the SDK's per-process channel selection (which also switches Commander's tab).
+// Listener for MultiClamp Commander telegraphs (Telegraph SDK, "MCTG"). Commander sends a
+// packet for a channel with its mode, output signals, gains, filters, scale factors, external
+// command sensitivity and whole-cell compensation, without the SDK's per-process channel
+// selection (which also switches Commander's tab).
+// Commander is meant to push a packet on every change to subscribed channels, but it does not
+// always do so (seen 2026-12-18: only the reply to the first request arrived). So the listener
+// also asks for every subscribed channel's packet every PollMs, and Count() counts only
+// packets whose contents changed: a new count always means a new state.
 // A hidden top-level window on its own thread receives the packets; MATLAB reads the latest
 // one per channel. MultiClamp700B.m compiles this file together with MultiClampMsg.cs.
 using System;
@@ -18,7 +22,12 @@ namespace Sabalab
         static Listener window;
         static Thread thread;
         static readonly Dictionary<string, byte[]> packets = new Dictionary<string, byte[]>();
-        static readonly Dictionary<string, int> counts = new Dictionary<string, int>();
+        static readonly Dictionary<string, int> counts = new Dictionary<string, int>();     // distinct states
+        static readonly Dictionary<string, int> received = new Dictionary<string, int>();   // all packets
+        static System.Windows.Forms.Timer poll;
+
+        // How often every subscribed channel's packet is requested (ms); 0 = never (rely on pushes).
+        public static int PollMs = 250;
         static readonly HashSet<long> subscribed = new HashSet<long>();
 
         static uint openMsg, closeMsg, requestMsg, reconnectMsg;
@@ -49,10 +58,16 @@ namespace Sabalab
             PostMessage(HWND_BROADCAST, closeMsg, window.Handle, new IntPtr(id));
         }
 
-        // Number of packets received for this channel so far (changes => new state).
+        // Number of distinct states received for this channel (a new count = a new state).
         public static int Count(string serial, uint channel)
         {
             lock (gate) { int n; return counts.TryGetValue(Key(serial, channel), out n) ? n : 0; }
+        }
+
+        // Packets received for this channel, changed or not (requests included).
+        public static int Received(string serial, uint channel)
+        {
+            lock (gate) { int n; return received.TryGetValue(Key(serial, channel), out n) ? n : 0; }
         }
 
         // Latest raw packet for this channel, or an empty array.
@@ -75,6 +90,10 @@ namespace Sabalab
                 {
                     window = new Listener();
                     window.CreateHandle(new CreateParams { Caption = "SabalabMultiClampTelegraph" });
+                    poll = new System.Windows.Forms.Timer();
+                    poll.Interval = 250;
+                    poll.Tick += (s, e) => PollAll();
+                    poll.Start();
                     ready.Set();
                     Application.Run();
                 });
@@ -83,6 +102,15 @@ namespace Sabalab
                 thread.Start();
                 ready.WaitOne();
             }
+        }
+
+        // Runs on the listener thread: ask Commander for every subscribed channel's packet.
+        static void PollAll()
+        {
+            if (PollMs <= 0) return;
+            if (poll.Interval != PollMs) poll.Interval = PollMs;
+            long[] ids; lock (gate) { ids = new long[subscribed.Count]; subscribed.CopyTo(ids); }
+            foreach (long id in ids) PostMessage(HWND_BROADCAST, requestMsg, window.Handle, new IntPtr(id));
         }
 
         // 700B signal IDs: channel in the top 4 bits, serial number in the low 28.
@@ -133,9 +161,20 @@ namespace Sabalab
             string key = sn + "|" + channel;
             lock (gate)
             {
+                byte[] old;
+                bool same = packets.TryGetValue(key, out old) && Same(old, b);
                 packets[key] = b;
+                int r; received.TryGetValue(key, out r); received[key] = r + 1;
+                if (same) return;
                 int n; counts.TryGetValue(key, out n); counts[key] = n + 1;
             }
+        }
+
+        static bool Same(byte[] a, byte[] b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
         }
 
         const int SerialOffset = 156;          // szSerialNumber[16]; struct is packed (verified 2026-12-11)
