@@ -20,6 +20,9 @@ function c = rigConfig(file)
 %                  struct("ai3", "SingleEnded"). Each AIn pairs with AI(n+8) as
 %                  its negative input; if that one is not connected the input
 %                  picks up mains noise.
+%   c.outputs      other outputs by name (stimulators, TTL lines): name, line,
+%                  units ("V", "mA", ..., "TTL") and scale (units per volt)
+%   c.markerLine   digital line held high during each protocol sweep ("" = none)
 %   c.source       where the settings came from (a file, or "defaults")
 arguments
     file (1,1) string = ""
@@ -43,6 +46,15 @@ if isfield(s, "aiTerminal")
     if isempty(t) || isempty(fieldnames(t)), c.aiTerminal = struct();
     else, c.aiTerminal = structfun(@string, t, UniformOutput=false); end
 end
+if isfield(s, "outputs")
+    o = s.outputs; if ~iscell(o), o = num2cell(o); end
+    c.outputs = c.outputs([]);
+    for k = 1:numel(o)
+        c.outputs(k) = struct("name", string(o{k}.name), "line", lower(string(o{k}.line)), ...
+            "units", string(pickStr(o{k}, "units", "V")), "scale", pickNum(o{k}, "scale", 1));
+    end
+end
+if isfield(s, "markerLine"), c.markerLine = string(pickStr(s, "markerLine", "")); end
 c.source = string(file);
 c = derived(c);
 end
@@ -65,6 +77,11 @@ c.amp(2) = struct("channel", 2, ...
     "icCmdSensitivity", 400e-12);
 % AI11 is unconnected (2026-12-14): AI3 differential 43 mV rms, single-ended 0.9 mV.
 c.aiTerminal = struct("ai3", "SingleEnded");
+% Outputs that are not amplifier commands (stimulators, shutters, TTL lines):
+% name, line ("ao2", "port0/line1"), units ("V", "mA", ... or "TTL" for a
+% digital line) and scale (units per volt; 1 for V).
+c.outputs = struct("name", {}, "line", {}, "units", {}, "scale", {});
+c.markerLine = "";               % digital line high during every protocol sweep ("" = none)
 c.source = "defaults";
 end
 
@@ -94,4 +111,9 @@ c.aiCurrent = c.amp(1).aiPrimary;
 c.aiSecondary = c.amp(1).aiSecondary;
 c.aoCommand = c.amp(1).aoCommand;
 c.vcCmdSensitivity = c.amp(1).vcCmdSensitivity;
+end
+
+function v = pickStr(s, f, d)
+v = d;
+if isfield(s, f) && ~isempty(s.(f)), v = string(s.(f)); end
 end

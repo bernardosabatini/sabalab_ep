@@ -20,6 +20,10 @@ for k = 1:numel(c.amp)
         "aoCommand", nul(a.aoCommand), "vcCmdSensitivity", a.vcCmdSensitivity, "icCmdSensitivity", a.icCmdSensitivity);
     s.amp{k} = e;
 end
+s.outputs = {};
+if isfield(c, "outputs"), s.outputs = num2cell(c.outputs); end
+s.markerLine = "";
+if isfield(c, "markerLine"), s.markerLine = c.markerLine; end
 s.aiTerminal = c.aiTerminal;
 if isempty(fieldnames(s.aiTerminal)), s.aiTerminal = struct(); end
 folder = fileparts(file);
