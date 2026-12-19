@@ -1,4 +1,4 @@
-# Smart buttons: design (draft 2026-12-18)
+# Smart buttons: design (IV built 2026-12-18)
 
 A smart button runs an experiment that adapts to the cell.
 1. It measures the cell first.
@@ -134,14 +134,23 @@ Listed so the base class fits them; building them is a later step.
 | Set Vm | IC | Finds the bias current that holds Vm at a target. This one changes an amplifier setting (holding), so it asks first. |
 | Synaptic input–output | VC or IC | Steps a stimulator output's intensity until the response saturates; reports threshold and half-max intensity. |
 
-## 4. Open questions
+## 4. Decisions
 
-1. **Mode switching:** should the IV button refuse when the channel is in voltage
-   clamp (proposed), or offer to switch the amplifier to current clamp after a
-   confirmation?
-2. **Recording:** should it require a running recording (proposed, like
-   protocols), or start one itself?
-3. **Rheobase refinement:** should the two extra sweeps be on by default
-   (proposed), or off?
-4. **Step length and interval:** are 500 ms steps every 3 s right for your
-   cells, or do you use 1 s steps?
+Built as drafted (2026-12-18):
+1. The IV refuses when the channel is not in current clamp; it never switches the amplifier.
+2. It needs a running recording, like protocols.
+3. Rheobase refinement (two bisecting sweeps) is on by default.
+4. 500 ms steps every 3 s by default; `StepMs` and `Interval` change them from a script.
+
+Changes made while building:
+- An RC check is reused only if its pulse was at least 5 tau long. The scope's 10 ms
+  pulse is too short for most cells in current clamp, and gave a third of the true Rin
+  on the model cell.
+- The first sweep re-plans the step when the cell turns out more resistive than
+  measured. If it overshot −110 mV, the climb starts where −110 mV should be. A cell
+  that looks less resistive there is only rectifying, so the step is kept.
+- The subthreshold slope comes from the two sweeps nearest the current point, and an
+  already-played sweep inside the next step is used as that point, so the voltage
+  spacing stays even.
+- A plateau needs at least 4 spiking sweeps. A count drop must be 30% and at least 2
+  spikes, so small counts (1, 1) or (3, 2) don't stop the run.

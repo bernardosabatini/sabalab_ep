@@ -54,6 +54,40 @@ It also offers:
     is coarser.
   - The check pauses while a protocol runs, since both use the command outputs, and
     resumes after it.
+- **Smart IV (current clamp)**: pick a channel and the **mV per step** (default 10),
+  then **Run IV** while recording (`EPSmartIV`; design in
+  [docs/smart_buttons_design.md](docs/smart_buttons_design.md)). It:
+  1. measures the cell: a recent current-clamp RC check if its pulse was long enough
+     (≥ 5 tau), otherwise a probe of five −20 pA, 100 ms pulses. It refuses if the
+     channel isn't in current clamp, Vrest is above −40 mV, or Rin is outside
+     20 MΩ–5 GΩ;
+  2. plans the steps: current per step = mV per step ÷ Rin, rounded to 1, 2, 2.5 or 5 ×
+     10ⁿ pA, with the first sweep aimed at −110 mV;
+  3. adapts after each sweep:
+     - it adds a deeper sweep if the first fell short of −110 mV;
+     - if the first overshot (the cell is more resistive than measured), it re-plans
+       from that sweep;
+     - below threshold, it scales each step from the local I–V slope, so Vm moves about
+       the requested mV;
+     - at the first spike, two sweeps bisect the rheobase;
+  4. stops at full spiking: the spike count stops rising for 2 sweeps, depolarization
+     block, 10 spiking sweeps, 1 nA, or Vm above −10 mV without a spike.
+
+  Steps are 500 ms, every 3 s, on top of the amplifier's own holding current, which is
+  never changed. A results window shows the traces, the I–V curve (steady state and sag
+  peak), the f–I curve and a summary:
+  - Vrest, Rin, tau, Cm;
+  - sag ratio;
+  - rheobase;
+  - spike threshold, amplitude, half-width and AHP;
+  - maximum rate and adaptation.
+
+  Each sweep is logged as a `smart iv` event (start, every sweep with its numbers, end
+  with the summary), and the summary is saved as `<file>_iv<N>.json` plus a PNG next to
+  the data. The RC check pauses during the run. From a script:
+  `app.runSmartIV(2, 10)`, or with other settings: `app.runSmartIV(2, 10, StepMs=1000)`.
+
+  ![smart IV on a model neuron](docs/smart_iv.png)
 
 The board runs one analog input task at a time, so starting a recording stops the scope,
 and the scope can't start while recording. **Amplifier...** opens `MultiClampPanel` on the
@@ -139,7 +173,7 @@ Each session writes, into `SaveDir`:
 |---|---|
 | `<base>_<yyyyMMdd_HHmmss>_NNN.bin` | single-precision volts, interleaved scan by scan (`nChannels` values per scan); digital lines as 0/1 |
 | `<...>_NNN.json` | rate, channels (name, source, scale, units), `firstScan`, start/stop time, amplifier state; `complete` is true once closed |
-| `<base>_<yyyyMMdd_HHmmss>_events.jsonl` | one JSON event per line: start, stop, newfile, stim, notes |
+| `<base>_<yyyyMMdd_HHmmss>_events.jsonl` | one JSON event per line: start, stop, newfile, stim, notes, rccheck, smart iv |
 
 Scan numbers are absolute within a session and continue across files, so `scan / rate`
 is time from session start. Files can be read while they are still being written.
@@ -341,6 +375,7 @@ cells (2026-12-14, ±10 mV steps):
 cd tests
 testPatterns              % NO HARDWARE: trains, sums, TTL, library JSON, plans, mV/pA -> volts
 testProtocolsPanel        % NO HARDWARE: the Protocols editor driven headless; screenshots
+testSmartIV               % NO HARDWARE: smart IV decisions on a model neuron; spike detection
 testAcquisitionHardware   % 3 AI + 3 DI, 4 s, mid-run rollover; checks no scans lost
 testStimulatorHardware    % 0 V launches during recording; drives nothing
 % MODEL CELL ONLY (they change amplifier settings and put them back):
@@ -352,6 +387,8 @@ testRigWindow             % scope on both channels (model-cell values), then rec
 testRigSettings           % Settings tab: checks, save/load JSON, apply (rebuilds; ch2 scope after)
 testProtocolHardware      % protocol on ch1 in its current mode (small steps): delivered steps, logged onsets, Stop
 testRCCheck               % RC check while recording vs the scope, both channels; pauses during a protocol
+% MODEL CELL ONLY (switches the channel to IC for the test and back):
+testSmartIVHardware       % smart IV on ch2: Rin, 10 mV spacing, delivered currents, events, JSON, PNG
 % BOTH CHANNELS, any headstage (changes output gains only):
 testMultiClampChannels    % two channels in one session; ch2 on AI2/AI3; 4-AI recording;
                           % channel 2 change found by telegraph

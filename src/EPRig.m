@@ -33,6 +33,10 @@ classdef EPRig < handle
     %   burst of 5) at that interval while recording and shows Rs, Rm, Cm or
     %   Rin, tau, Cm per channel (EPRCCheck); each check is logged as an
     %   "rccheck" event. It pauses while a protocol runs.
+    %   "Smart IV" on the Record tab (runSmartIV): an IV in current clamp that
+    %   measures the cell, plans current steps for the requested mV per step from
+    %   about -110 mV, adapts sweep by sweep and stops at full spiking
+    %   (EPSmartIV, results in EPSmartIVView, logged as "smart iv" events).
     %
     %   "Amplifier..." opens MultiClampPanel on the same amplifier objects, so
     %   changes made there are logged in the recording.
@@ -49,6 +53,8 @@ classdef EPRig < handle
         Protocols = []               % ProtocolsPanel on the Protocols tab
         Runner = []                  % EPProtocolRunner
         RC = []                      % EPRCCheck: test pulses while recording
+        Smart = []                   % EPSmartIV: the running smart button
+        SmartView = []               % its results window
     end
 
     properties (Access = private)
@@ -152,6 +158,7 @@ classdef EPRig < handle
             if ~isempty(obj.Runner) && obj.Runner.isRunning()
                 error("EPRig:protocol", "Protocol %s is still running.", obj.Runner.Protocol);
             end
+            if obj.smartRunning(), error("EPRig:smart", "The smart IV is running."); end
             if isempty(obj.Runner) || ~isvalid(obj.Runner)
                 obj.Runner = EPProtocolRunner(Library=obj.Library, Acquisition=obj.Acq, ...
                     Amplifiers=obj.Amplifiers, StatusFcn=@(r) obj.onProtocol(r));
@@ -167,6 +174,54 @@ classdef EPRig < handle
             end
             if ~isempty(obj.Chart), obj.Chart.mark(obj.Acq.currentScanEstimate(), "protocol " + name, "note"); end
             obj.status("Protocol " + name + " started.");
+        end
+
+        function runSmartIV(obj, channel, stepMV, varargin)
+            %RUNSMARTIV Smart IV in current clamp on one channel (needs a recording).
+            %   app.runSmartIV(2, 10)   % 10 mV per subthreshold step
+            %   app.runSmartIV(2, 10, Interval=2, StepMs=1000)   % other EPSmartIV settings
+            if ~obj.Acq.IsRunning
+                error("EPRig:recording", "Start recording first: the IV is analysed from the recording.");
+            end
+            if obj.smartRunning(), error("EPRig:smart", "The smart IV is already running."); end
+            if ~isempty(obj.Runner) && isvalid(obj.Runner) && obj.Runner.isRunning()
+                error("EPRig:protocol", "Protocol %s is running.", obj.Runner.Protocol);
+            end
+            recent = [];
+            if ~isempty(obj.RC) && isvalid(obj.RC) && ~isempty(obj.RC.Results)
+                r = obj.RC.Results([obj.RC.Results.channel] == channel);
+                now = obj.Acq.currentScanEstimate() / obj.Acq.Rate;
+                if ~isempty(r) && r(1).mode == "IC" && now - r(1).time < 30 && r(1).Rt > 0 ...
+                        && obj.RC.PulseMs / 1000 >= 5 * r(1).tau      % long enough to reach steady state
+                    recent = struct("Vrest", r(1).baseline, "Rin", r(1).Rt, "tau", r(1).tau, "Cm", r(1).Cm);
+                end
+            end
+            if ~isempty(obj.Smart) && isvalid(obj.Smart), delete(obj.Smart); end
+            obj.Smart = EPSmartIV(varargin{:}, Acquisition=obj.Acq, Amplifiers=obj.Amplifiers, Channel=channel, ...
+                StepMV=stepMV, Recent=recent);
+            if ~isempty(obj.RC), obj.RC.suspend(true); end      % the IV needs the command output
+            try
+                obj.Smart.start();
+            catch e
+                if ~isempty(obj.RC), obj.RC.suspend(false); end
+                rethrow(e);
+            end
+            if ~isempty(obj.SmartView) && isvalid(obj.SmartView), delete(obj.SmartView); end
+            obj.SmartView = EPSmartIVView(obj.Smart, Visible=obj.Figure.Visible == "on");
+            obj.UI.smartMarked = 0;
+            obj.Smart.UpdateFcn = @(r) obj.onSmart(r);
+            obj.onSmart(obj.Smart);
+            if ~isempty(obj.Chart), obj.Chart.mark(obj.Acq.currentScanEstimate(), sprintf("IV ch%d", channel), "note"); end
+            obj.status(sprintf("Smart IV started on channel %d.", channel));
+        end
+
+        function stopSmart(obj)
+            %STOPSMART End the smart IV after the current sweep.
+            if obj.smartRunning(), obj.Smart.stop(); end
+        end
+
+        function tf = smartRunning(obj)
+            tf = ~isempty(obj.Smart) && isvalid(obj.Smart) && obj.Smart.isRunning();
         end
 
         function stopProtocol(obj)
@@ -199,6 +254,7 @@ classdef EPRig < handle
         end
 
         function stopRecording(obj)
+            if obj.smartRunning(), obj.Smart.abort(); end
             if ~isempty(obj.Runner) && isvalid(obj.Runner) && obj.Runner.isRunning()
                 obj.Runner.abort();
             end
@@ -242,6 +298,8 @@ classdef EPRig < handle
             if ~isempty(obj.Timer) && isvalid(obj.Timer), stop(obj.Timer); delete(obj.Timer); end
             try, obj.Scope.stop(); catch, end
             if ~isempty(obj.Runner) && isvalid(obj.Runner), try, obj.Runner.abort(); catch, end, delete(obj.Runner); end
+            if ~isempty(obj.Smart) && isvalid(obj.Smart), try, obj.Smart.abort(); catch, end, delete(obj.Smart); end
+            if ~isempty(obj.SmartView) && isvalid(obj.SmartView), delete(obj.SmartView); end
             if ~isempty(obj.RC) && isvalid(obj.RC), delete(obj.RC); end
             if ~isempty(obj.Protocols) && isvalid(obj.Protocols), delete(obj.Protocols); end
             try, if obj.Acq.IsRunning, obj.Acq.stop(); end, catch, end
@@ -311,6 +369,7 @@ classdef EPRig < handle
             % each recorded block: the chart, and the RC check's analysis
             obj.Chart.addBlock(x, first, acq);
             if ~isempty(obj.RC) && isvalid(obj.RC), obj.RC.addBlock(x, first, acq); end
+            if ~isempty(obj.Smart) && isvalid(obj.Smart), obj.Smart.addBlock(x, first, acq); end
         end
 
         function onRC(obj, rc)
@@ -323,6 +382,39 @@ classdef EPRig < handle
             end
             if rc.Suspended, s(end+1) = "(paused during the protocol)"; end
             obj.UI.rcInfo.Text = strjoin(s, newline);
+        end
+
+        function smartPushed(obj)
+            if obj.smartRunning(), obj.stopSmart(); return; end
+            try
+                obj.runSmartIV(obj.UI.smartCh.Value, obj.UI.smartStep.Value);
+            catch e
+                obj.status("Smart IV: " + e.message, true);
+            end
+        end
+
+        function onSmart(obj, r)
+            % the smart IV played or analysed a sweep, or changed state
+            if ~isvalid(obj) || isempty(obj.Figure) || ~isvalid(obj.Figure), return; end
+            obj.UI.smartInfo.Text = r.progress();
+            if ~isempty(obj.SmartView) && isvalid(obj.SmartView), obj.SmartView.update(r); end
+            if r.SweepCount > obj.UI.smartMarked && r.State ~= "idle" && ~isempty(obj.Chart)
+                obj.UI.smartMarked = r.SweepCount;
+                obj.Chart.mark(obj.Acq.currentScanEstimate(), sprintf("iv%d", r.SweepCount), "stim");
+            end
+            if r.State == "idle"
+                if ~isempty(obj.RC) && isvalid(obj.RC) && obj.RC.Suspended, obj.RC.suspend(false); end
+                obj.UI.smartRun.Text = "Run IV"; obj.UI.smartCh.Enable = "on"; obj.UI.smartStep.Enable = "on";
+                obj.UI.smartInfo.Text = "IV: " + r.StopReason;
+                if r.SavedFile ~= "" && ~isempty(obj.SmartView) && isvalid(obj.SmartView)
+                    [d, n] = fileparts(r.SavedFile);
+                    try, obj.SmartView.savePNG(fullfile(d, n + ".png")); catch, end
+                end
+                bad = startsWith(r.StopReason, ["error", "aborted", "recording"]);
+                obj.status("Smart IV: " + r.StopReason, bad);
+            else
+                obj.UI.smartRun.Text = "Stop IV"; obj.UI.smartCh.Enable = "off"; obj.UI.smartStep.Enable = "off";
+            end
         end
 
         function recordRunPushed(obj)
@@ -473,7 +565,7 @@ classdef EPRig < handle
                         "ai", a.aiSecondary, "name", sprintf("ch%d_secondary", a.channel)); end %#ok<AGROW>
             end
             obj.Wiring = w;
-            nRows = 18 + numel(w);
+            nRows = 24 + numel(w);
             c = uigridlayout(g, [nRows 2], RowHeight=repmat({24}, 1, nRows), ColumnWidth={"1x", 90}, RowSpacing=6, ...
                 Scrollable="on");
             lab = uilabel(c, Text="Save to", FontWeight="bold"); lab.Layout.Column = [1 2];
@@ -521,6 +613,20 @@ classdef EPRig < handle
             obj.UI.protoRun = uibutton(c, Text="Run", ButtonPushedFcn=@(~, ~) obj.recordRunPushed());
             obj.UI.protoInfo = uilabel(c, Text="", FontColor=[0 0.4 0.7], WordWrap="on");
             obj.UI.protoInfo.Layout.Column = [1 2];
+            lab = uilabel(c, Text="Smart IV (current clamp)", FontWeight="bold"); lab.Layout.Column = [1 2];
+            uilabel(c, Text="Channel");
+            chs = [cfg.amp.channel];
+            obj.UI.smartCh = uidropdown(c, Items="Ch" + string(chs), ItemsData=chs, Value=chs(end));
+            uilabel(c, Text="mV per step");
+            obj.UI.smartStep = uispinner(c, Value=10, Limits=[2 50], Step=1, ...
+                Tooltip="Target change in Vm between subthreshold sweeps");
+            obj.UI.smartRun = uibutton(c, Text="Run IV", ...
+                Tooltip="Measures the cell, then steps from about -110 mV to full spiking (needs a recording and current clamp)", ...
+                ButtonPushedFcn=@(~, ~) obj.smartPushed());
+            obj.UI.smartRun.Layout.Column = [1 2];
+            obj.UI.smartInfo = uilabel(c, Text="", FontColor=[0 0.4 0.7], WordWrap="on");
+            obj.UI.smartInfo.Layout.Column = [1 2];
+            c.RowHeight{obj.UI.smartInfo.Layout.Row} = 36;
             obj.UI.fileInfo = uilabel(c, Text="", WordWrap="on", FontColor=[0.3 0.3 0.3]);
             obj.UI.fileInfo.Layout.Column = [1 2];
             obj.UI.chartPanel = uipanel(g, BorderType="none");

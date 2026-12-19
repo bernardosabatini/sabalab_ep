@@ -49,14 +49,8 @@ classdef EPRCCheck < handle
         Timer = []
         NextTic = []
         T0 = []
-        Pending = struct("scan", {}, "chans", {}, "modes", {}, "steps", {}, "n", {})
-        Buf = []                          % recent raw volts, all AI columns
-        BufFirst = 0                      % absolute scan of Buf(1, :)
+        Grabber = []                      % EPSweepGrabber: recent data, aligned bursts
         Cols = struct("ao", strings(1, 0), "chans", [])
-    end
-
-    properties (Constant)
-        BufferSeconds = 4
     end
 
     methods
@@ -71,7 +65,7 @@ classdef EPRCCheck < handle
             %START Begin checking (first check after one Period... or 1 s).
             if obj.IsRunning, return; end
             obj.IsRunning = true; obj.Count = 0; obj.LastError = [];
-            obj.Pending = obj.Pending([]); obj.Buf = []; obj.BufFirst = 0;
+            obj.Grabber = EPSweepGrabber(BufferSeconds=4);
             obj.T0 = tic;
             obj.NextTic = 1;                         % s after start
             obj.Timer = timer(ExecutionMode="fixedSpacing", Period=0.05, BusyMode="drop", ...
@@ -99,33 +93,9 @@ classdef EPRCCheck < handle
 
         function addBlock(obj, x, first, acq)
             %ADDBLOCK EPAcquisition.DataAvailableFcn: keep recent data, analyse finished checks.
-            if isempty(obj.Buf) || first ~= obj.BufFirst + size(obj.Buf, 1) || size(obj.Buf, 2) ~= size(x, 2)
-                obj.Buf = x; obj.BufFirst = double(first);
-            else
-                obj.Buf = [obj.Buf; x];
-            end
-            keep = round(obj.BufferSeconds * acq.Rate);
-            if size(obj.Buf, 1) > keep
-                cut = size(obj.Buf, 1) - keep;
-                obj.Buf(1:cut, :) = []; obj.BufFirst = obj.BufFirst + cut;
-            end
-            last = obj.BufFirst + size(obj.Buf, 1);
-            k = 1;
-            while k <= numel(obj.Pending)
-                p = obj.Pending(k);
-                if p.scan + p.n + round(0.35 * acq.Rate) <= last         % the output can start up to ~0.25 s late
-                    try
-                        obj.analyse(p, acq);
-                    catch e
-                        obj.LastError = e;
-                    end
-                    obj.Pending(k) = [];
-                elseif p.scan < obj.BufFirst
-                    obj.Pending(k) = [];             % fell out of the buffer
-                else
-                    k = k + 1;
-                end
-            end
+            if isempty(obj.Grabber), return; end
+            obj.Grabber.addBlock(x, first, acq);
+            if ~isempty(obj.Grabber.LastError), obj.LastError = obj.Grabber.LastError; end
         end
 
         function delete(obj)
@@ -189,66 +159,28 @@ classdef EPRCCheck < handle
             scan = a.currentScanEstimate();            % after start returns (the output may lag it by tens of ms)
             obj.Count = obj.Count + 1;
             % first pulse onset (absolute scan) if the burst started at "scan"
-            obj.Pending(end+1) = struct("scan", scan + 1 + nStep, "chans", chans, "modes", modes, ...
-                "steps", steps, "n", cyc * obj.Pulses);
+            obj.Grabber.request(scan + 1 + nStep, nStep, cyc * obj.Pulses, chans, modes, steps, ...
+                @(s, p, acq) obj.analyse(s, p, acq));
         end
 
-        function analyse(obj, p, acq)
+        function analyse(obj, s, p, acq)
+            % the grabber cut and aligned the burst: average the pulses and analyse
             fs = acq.Rate;
             nStep = round(obj.PulseMs / 1000 * fs);
             cyc = 3 * nStep;
-            h = acq.ChannelHistory;
-            ch = h(end).channels;
-            if iscell(ch), ch = [ch{:}]; end
             out = struct([]);
-            for j = 1:numel(p.chans)
-                c = p.chans(j); mode = p.modes(j); stepSI = p.steps(j);
-                pri = find([ch.amplifierChannel] == c & startsWith([ch.signal], "primary"), 1);
-                if isempty(pri), continue; end
-                cmdUnits = "mV"; if mode == "IC", cmdUnits = "pA"; end
-                sec = find([ch.amplifierChannel] == c & startsWith([ch.signal], "secondary") & [ch.units] == cmdUnits, 1);
-                onset = double(p.scan);                     % expected onset of pulse 1 (absolute)
-                aligned = "logged scan";
-                win = (onset - round(0.05 * fs)) : (onset + round(0.25 * fs));   % the output can start late
-                rows = win - obj.BufFirst + 1;
-                rows = rows(rows >= 1 & rows <= size(obj.Buf, 1));
-                if ~isempty(sec)
-                    v = double(obj.Buf(:, sec)) * ch(sec).scale;
-                    pre = obj.Buf(max(1, rows(1) - nStep):rows(1), sec) * ch(sec).scale;
-                    base = median(pre);
-                    half = base + stepSI / siPerUnit(ch(sec).units) / 2;
-                    s = sign(stepSI);
-                    hit = find(s * (v(rows) - half) > 0, 1);
-                    if ~isempty(hit)
-                        i = rows(hit); f = 0;
-                        if i > 1, f = (half - v(i - 1)) / (v(i) - v(i - 1)); end   % to a fraction of a sample
-                        onset = i - 1 + f + obj.BufFirst - 1; aligned = "command readout";
-                    end
-                elseif mode == "VC"
-                    y = obj.Buf(rows, pri);
-                    dy = sign(stepSI) * diff(y);
-                    k = find(dy > 0.5 * max(dy), 1);        % the first pulse's capacitive transient
-                    if ~isempty(k), onset = rows(k + 1) + obj.BufFirst - 1; aligned = "transient"; end
-                end
-                % the pulses, resampled so each step edge sits exactly at sample nStep + 1
-                % (the output clock is not locked to the recording's, so edges fall between samples)
-                si = siPerUnit(ch(pri).units) * ch(pri).scale;
-                segs = zeros(cyc, obj.Pulses);
-                nb = size(obj.Buf, 1);
-                for k = 1:obj.Pulses
-                    pos = onset + (k - 1) * cyc + ((1:cyc)' - nStep - 1) - obj.BufFirst + 1;
-                    if pos(1) < 1 || pos(end) > nb, segs = []; break; end
-                    segs(:, k) = interp1((1:nb)', double(obj.Buf(:, pri)), pos, "linear") * si;
-                end
-                if isempty(segs), continue; end
+            for q = s
+                c = q.channel; mode = q.mode; stepSI = q.step;
+                segs = reshape(q.y(1 : cyc * obj.Pulses), cyc, obj.Pulses);   % row nStep + 1 is each pulse's edge
                 avg = mean(segs, 2);
-                q = analyzeTestPulse(avg, fs, nStep, nStep, stepSI, mode);
-                r = struct("channel", c, "mode", mode, "time", onset / fs, "scan", round(onset), "aligned", aligned, ...
-                    "step", stepSI, "Rt", NaN, "Rs", NaN, "Rm", NaN, "Cm", q.Cm, "tau", q.tau, ...
-                    "baseline", NaN, "fitOK", q.fitOK, "units", ch(pri).units, ...
-                    "t", (0:cyc - 1)' / fs, "y", avg / siPerUnit(ch(pri).units), "nAveraged", obj.Pulses);
-                if mode == "VC", r.Rt = q.Rt; r.Rs = q.Rs; r.Rm = q.Rm; r.baseline = q.Ihold;
-                else, r.Rt = q.Rin; r.Rm = q.Rin; r.baseline = q.Vrest; end
+                a = analyzeTestPulse(avg, fs, nStep, nStep, stepSI, mode);
+                yu = "pA"; f = 1e-12; if q.units == "V", yu = "mV"; f = 1e-3; end
+                r = struct("channel", c, "mode", mode, "time", q.onset / fs, "scan", round(q.onset), "aligned", q.aligned, ...
+                    "step", stepSI, "Rt", NaN, "Rs", NaN, "Rm", NaN, "Cm", a.Cm, "tau", a.tau, ...
+                    "baseline", NaN, "fitOK", a.fitOK, "units", yu, ...
+                    "t", (0:cyc - 1)' / fs, "y", avg / f, "nAveraged", obj.Pulses);
+                if mode == "VC", r.Rt = a.Rt; r.Rs = a.Rs; r.Rm = a.Rm; r.baseline = a.Ihold;
+                else, r.Rt = a.Rin; r.Rm = a.Rin; r.baseline = a.Vrest; end
                 out = [out r]; %#ok<AGROW>
                 k = find(arrayfun(@(x) x.channel == c, obj.Results), 1);
                 if isempty(k), k = numel(obj.Results) + 1; end
@@ -256,7 +188,7 @@ classdef EPRCCheck < handle
                 obj.History(end+1) = struct("time", r.time, "channel", c, "mode", mode, "Rt", r.Rt, ...
                     "Rs", r.Rs, "Rm", r.Rm, "Cm", r.Cm, "baseline", r.baseline);
                 d = rmfield(r, ["t", "y", "scan", "time", "units"]);
-                acq.writeEvent(round(onset), "rccheck", sprintf("ch%d %s", c, mode), d);
+                acq.writeEvent(round(q.onset), "rccheck", sprintf("ch%d %s", c, mode), d);
             end
             if ~isempty(out) && ~isempty(obj.UpdateFcn)
                 try, obj.UpdateFcn(obj); catch, end
