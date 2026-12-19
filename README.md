@@ -146,6 +146,56 @@ r = EPProtocolRunner(Library=lib, Acquisition=acq, Amplifiers=amps);
 r.run("IV -100 to +50 pA");                        % while acq records
 ```
 
+**Agent** lets Claude plan and run experiments from a goal in plain English
+(`EPAgent`; design in [docs/experiment_agent_design.md](docs/experiment_agent_design.md)):
+
+1. Fill in the **context**: cell and prep, internal solution, bath and drugs, temperature.
+   Claude uses it to choose holding potentials (chloride reversal, for instance). It is
+   kept between sessions.
+2. Pick the channel, the time and cost limits, and type a **goal**, e.g. "Run a series of
+   experiments to characterize the active and passive properties of this cell and of its
+   spontaneous inputs". Press **Ask Claude** (during a recording).
+3. Claude proposes a **plan**. **Approve**, **Approve with its amplifier changes** (the
+   mode and holding changes it lists then run without asking, in that order), or
+   **Revise** with a comment.
+4. Claude runs the rig's tools one at a time and adapts to the results:
+   - `rc_check`: Rs, Rm, Cm and Ihold, or Vrest, Rin, tau and Cm;
+   - `set_mode` and `set_holding`, which ask you unless pre-approved;
+   - `run_smart_iv`: the Smart IV;
+   - `record_spontaneous`: spontaneous EPSCs and IPSCs or PSPs, found by template
+     matching, with frequency, amplitude, rise, decay and charge;
+   - `run_protocol`, `wait`, `add_note`;
+   - `ask_user`, for drug steps for instance: the rig doesn't control perfusion.
+5. The log shows every step and Claude's reasons. **Pause** finishes the current step and
+   starts nothing new; **Stop** ends now.
+6. At the end the starting mode and holding are restored. The report (Claude's text, a
+   table of every measurement, the figures and the log) is saved next to the data as
+   `<file>_agentN.md` and `.html`, with a `.json` audit trail of the whole conversation.
+   **Open report** shows it.
+
+Safety:
+- Claude can only call these tools, and MATLAB enforces their limits (holding −100 to
+  +20 mV or ±300 pA, IV up to 1.5 nA, and so on).
+- Before each stimulating step the cell's health is checked: Rs over 30 MΩ or up by
+  half, a large holding current, Vrest above −40 mV. If something is wrong the agent
+  pauses and asks you. A lost cell (Rt over 5 GΩ or under 20 MΩ) stops the run.
+- Every step is logged in the recording as an `agent` event.
+
+**Simulated cell** runs the same thing on a model neuron with synaptic events
+(`EPAgentSim`), with no recording or amplifier.
+
+The agent needs an Anthropic API key and internet: set `ANTHROPIC_API_KEY` (or
+`setSecret("anthropic")`), or sign in with `ant auth login`. It calls Claude Opus 5.5
+over HTTPS without blocking the recording (`EPClaudeClient`). The cost so far is shown
+live, and the run stops at its limit.
+
+![agent tab](docs/agent_tab.png)
+
+```matlab
+app.runAgent("Characterize this cell's passive and active properties", Channel=2)
+app.runAgent(goal, Simulated=true, MaxMinutes=10)
+```
+
 ## Quick start (scripting)
 
 ```matlab
@@ -173,7 +223,7 @@ Each session writes, into `SaveDir`:
 |---|---|
 | `<base>_<yyyyMMdd_HHmmss>_NNN.bin` | single-precision volts, interleaved scan by scan (`nChannels` values per scan); digital lines as 0/1 |
 | `<...>_NNN.json` | rate, channels (name, source, scale, units), `firstScan`, start/stop time, amplifier state; `complete` is true once closed |
-| `<base>_<yyyyMMdd_HHmmss>_events.jsonl` | one JSON event per line: start, stop, newfile, stim, notes, rccheck, smart iv |
+| `<base>_<yyyyMMdd_HHmmss>_events.jsonl` | one JSON event per line: start, stop, newfile, stim, notes, rccheck, smart iv, spontaneous, agent |
 
 Scan numbers are absolute within a session and continue across files, so `scan / rate`
 is time from session start. Files can be read while they are still being written.
@@ -376,6 +426,8 @@ cd tests
 testPatterns              % NO HARDWARE: trains, sums, TTL, library JSON, plans, mV/pA -> volts
 testProtocolsPanel        % NO HARDWARE: the Protocols editor driven headless; screenshots
 testSmartIV               % NO HARDWARE: smart IV decisions on a model neuron; spike detection
+testAgent                 % NO HARDWARE: experiment agent with scripted Claude on a simulated cell; event detection
+testAgentRig              % NO HARDWARE: the Agent tab end to end on a simulated cell; screenshot
 testAcquisitionHardware   % 3 AI + 3 DI, 4 s, mid-run rollover; checks no scans lost
 testStimulatorHardware    % 0 V launches during recording; drives nothing
 % MODEL CELL ONLY (they change amplifier settings and put them back):
@@ -389,6 +441,7 @@ testProtocolHardware      % protocol on ch1 in its current mode (small steps): d
 testRCCheck               % RC check while recording vs the scope, both channels; pauses during a protocol
 % MODEL CELL ONLY (switches the channel to IC for the test and back):
 testSmartIVHardware       % smart IV on ch2: Rin, 10 mV spacing, delivered currents, events, JSON, PNG
+testAgentHardware         % agent tools on ch2 with scripted Claude: RC, IC, IV, holding, spontaneous; restores
 % BOTH CHANNELS, any headstage (changes output gains only):
 testMultiClampChannels    % two channels in one session; ch2 on AI2/AI3; 4-AI recording;
                           % channel 2 change found by telegraph

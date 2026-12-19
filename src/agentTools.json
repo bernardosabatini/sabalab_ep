@@ -1,0 +1,166 @@
+[
+  {
+    "name": "get_state",
+    "description": "The rig's current state for the agent's channel: clamp mode, holding (mV in VC, pA in IC) and whether it is enabled, the primary output's mean over the last 0.5 s (pA in VC, mV in IC), recording time, the latest RC check, time and budget used, and amplifier changes still pre-approved. Takes no time.",
+    "strict": true,
+    "input_schema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false}
+  },
+  {
+    "name": "propose_plan",
+    "description": "Propose the experiment plan to the user. Must be called, and approved, before any tool that stimulates the cell or changes the amplifier. The user can approve it (optionally pre-approving the amplifier changes it lists, in order), ask for a revision with a comment, or stop. Returns the user's answer. List every amplifier change as its own step (tool set_mode or set_holding) so the user can pre-approve it.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "summary": {"type": "string", "description": "Two or three sentences: what the plan measures and why, for this cell."},
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": {"type": "string", "description": "Short: what the step does and measures."},
+              "tool": {"type": "string", "enum": ["rc_check", "set_mode", "set_holding", "run_smart_iv", "record_spontaneous", "run_protocol", "wait", "ask_user", "add_note", "finish"]},
+              "mode": {"type": "string", "enum": ["VC", "IC", "none"], "description": "For set_mode: the new mode; otherwise none."},
+              "holding": {"type": "number", "description": "For set_holding: the value (mV in VC, pA in IC); otherwise 0."},
+              "minutes": {"type": "number", "description": "Expected duration."}
+            },
+            "required": ["title", "tool", "mode", "holding", "minutes"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["summary", "steps"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rc_check",
+    "description": "Test pulses on the channel, averaged and fitted. In VC (5 mV steps): Rs, Rm, Cm (MOhm, pF) and the holding current Ihold (pA). In IC (-50 pA steps): Vrest (mV), Rin (MOhm), tau (ms), Cm (pF). pulses 5-50; pulse_ms 10-200. In IC the pulse must last at least 5 tau or Rin is underestimated (use 100-200 ms); in VC 10-20 ms is right. Takes about 1 s + pulses x 3 x pulse_ms.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "pulses": {"type": "integer"},
+        "pulse_ms": {"type": "number"}
+      },
+      "required": ["pulses", "pulse_ms"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "set_mode",
+    "description": "Switch the amplifier between voltage clamp (VC) and current clamp (IC). Needs the user's approval unless pre-approved in the plan. The holding settings of each mode are kept by the amplifier. Returns the new mode and holding after 1.5 s.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "properties": {"mode": {"type": "string", "enum": ["VC", "IC"]}},
+      "required": ["mode"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "set_holding",
+    "description": "Set the holding command in the current mode: mV in VC (-100 to +20), pA in IC (-300 to +300); enable turns it on or off. Needs the user's approval unless pre-approved in the plan. Returns the holding and the primary output's mean after 2 s of settling.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "value": {"type": "number"},
+        "enable": {"type": "boolean"}
+      },
+      "required": ["value", "enable"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "run_smart_iv",
+    "description": "Current-clamp IV (needs IC): measures the cell, then steps from about -110 mV up to full spiking with subthreshold steps step_mv apart, adapting sweep by sweep. Returns Vrest, Rin, tau, Cm, sag ratio, rheobase and its bracket, AP threshold, amplitude, half-width, AHP, first-spike latency, max rate and the current for it, adaptation, the IV table (I, Vss, Vpeak, spikes) and why it stopped. step_mv 2-50 (usually 10); step_ms 100-2000 (usually 500); interval_s 1-10 (usually 3); max_pa up to 1500 (usually 1000). Takes about 15-25 sweeps x interval_s.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "step_mv": {"type": "number"},
+        "step_ms": {"type": "number"},
+        "interval_s": {"type": "number"},
+        "max_pa": {"type": "number"}
+      },
+      "required": ["step_mv", "step_ms", "interval_s", "max_pa"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "record_spontaneous",
+    "description": "Record seconds (10-600) of spontaneous activity in the current mode and holding with nothing played (the RC check pauses), then detect events by template matching. direction: inward (EPSC-like: downward currents in VC, depolarizing in IC), outward, or both. Returns per direction: count, frequency (Hz), amplitude median and IQR, 10-90% rise, decay (per event and of the average event), charge, inter-event interval, the noise RMS and detection threshold, the overlap fraction, and the trace's mean and drift. Aim for at least 50-100 events when the rate allows.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "seconds": {"type": "number"},
+        "direction": {"type": "string", "enum": ["inward", "outward", "both"]}
+      },
+      "required": ["seconds", "direction"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "run_protocol",
+    "description": "Run a protocol from the rig's library by name (get_state lists them). Its patterns are checked against the limits first. Returns how many sweeps played; the protocol's data are in the recording but are not analysed here.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "properties": {"name": {"type": "string"}},
+      "required": ["name"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "wait",
+    "description": "Wait seconds (1-300), e.g. for the cell to settle after a holding change. Returns the state afterwards.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "seconds": {"type": "number"},
+        "reason": {"type": "string"}
+      },
+      "required": ["seconds", "reason"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "add_note",
+    "description": "Write a note into the recording at the current time.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "properties": {"text": {"type": "string"}},
+      "required": ["text"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "ask_user",
+    "description": "Ask the user a question with 2-4 choices and wait for the answer, for example to apply a drug (the rig does not control perfusion) or to decide whether to go on with a cell that looks unhealthy.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "question": {"type": "string"},
+        "choices": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": ["question", "choices"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "finish",
+    "description": "End the run with the report (Markdown). The rig then restores the starting mode and holding. Every number in the report must come from a tool result in this run.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "properties": {"report": {"type": "string"}},
+      "required": ["report"],
+      "additionalProperties": false
+    }
+  }
+]

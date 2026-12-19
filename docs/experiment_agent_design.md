@@ -1,4 +1,4 @@
-# Experiment agent: design (draft 2026-12-19)
+# Experiment agent: design (built 2026-12-19)
 
 The user types a goal in plain English, for example:
 
@@ -251,3 +251,39 @@ Next to the data file, as `<file>_agentN.*`:
    E from I) belongs in a plan. Drug steps would be `ask_user` prompts, since the
    rig doesn't control perfusion.
 6. **Budgets:** the default time limit and the dollar limit per run.
+
+## 10. As built (2026-12-19)
+
+Built as drafted, inside the rig program: `EPAgent` (loop), `EPClaudeClient` (HTTPS),
+`EPAgentRig` (tools on the rig), `EPAgentSim` (simulated cell), `EPSpontRecorder`,
+`detectEvents` and `analyzeSpont` (events), `agentReport` (report), the Agent tab in `EPRig`.
+Decisions taken on the open points:
+1. Inside the rig program.
+2. The API key comes from `ANTHROPIC_API_KEY`, MATLAB's secret store, or an `ant auth login`
+   sign-in, in that order. The tab says which, or that none was found.
+3. "Approve with its amplifier changes" is allowed. Pre-approved changes must come in the
+   plan's order; anything else asks.
+4. The default plan is Claude's choice from the goal and context; the system prompt asks for
+   the shortest set of experiments that answers the goal. Health thresholds as in 4.2.
+5. Holding potentials come from the context (internal solution); drug steps are `ask_user`.
+6. Defaults: 30 min, 60 tool calls, US$5.
+
+Changes made while building:
+- The plan is a tool, `propose_plan`, whose answer is the user's approval or revision: that
+  keeps the plan structured, so its amplifier changes can be pre-approved.
+- Tool schemas are strict, without numeric bounds; the bounds are in the descriptions and
+  enforced in MATLAB, which returns an error result for a call outside them.
+- The assistant's content is sent back exactly as received (`jsonSplit` cuts it out of the
+  response text), because `jsondecode`/`jsonencode` would change it (one-element arrays,
+  number formats) and thinking blocks must come back unchanged.
+- The context is kept in MATLAB preferences (`getpref("sabalab_ep", "agentContext")`), not
+  in the rig settings JSON, so it survives a settings change.
+- The IC `rc_check` reports no sag (the Smart IV does). It flags a pulse shorter than
+  5 tau, since Rin is then underestimated.
+- `EPRCCheck` keeps enough data for long bursts (a 150 ms × 5-pulse IC check is 2.25 s).
+- On Stop the report is written from the tool results, without Claude's text.
+
+Tested: offline with a scripted Claude on the simulated cell (`testAgent`, `testAgentRig`:
+plan gate, pre-approved and unplanned changes, parallel calls, health stop, budget, refusal,
+user stop, report), and every real tool on channel 2's model cell (`testAgentHardware`).
+Not yet tested: the live API (no key on the rig PC yet), and a real cell.

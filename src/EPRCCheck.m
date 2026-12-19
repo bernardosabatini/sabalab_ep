@@ -65,7 +65,7 @@ classdef EPRCCheck < handle
             %START Begin checking (first check after one Period... or 1 s).
             if obj.IsRunning, return; end
             obj.IsRunning = true; obj.Count = 0; obj.LastError = [];
-            obj.Grabber = EPSweepGrabber(BufferSeconds=4);
+            obj.Grabber = EPSweepGrabber(BufferSeconds=max(4, obj.Pulses * 3 * obj.PulseMs / 1000 + 2));
             obj.T0 = tic;
             obj.NextTic = 1;                         % s after start
             obj.Timer = timer(ExecutionMode="fixedSpacing", Period=0.05, BusyMode="drop", ...

@@ -38,6 +38,17 @@ classdef EPRig < handle
     %   about -110 mV, adapts sweep by sweep and stops at full spiking
     %   (EPSmartIV, results in EPSmartIVView, logged as "smart iv" events).
     %
+    %   Agent tab (runAgent): type a goal in plain English ("characterize the
+    %   active and passive properties of this cell and its spontaneous
+    %   inputs"); Claude proposes a plan, and once you approve it runs the
+    %   rig's tools (RC check, mode and holding changes, Smart IV,
+    %   spontaneous events, protocols) one at a time, adapting to the
+    %   results, and writes a report next to the data (EPAgent, EPAgentRig).
+    %   Amplifier changes ask first unless approved with the plan; the
+    %   starting mode and holding are restored at the end. "Simulated cell"
+    %   runs it on a model cell instead (EPAgentSim). Needs an Anthropic API
+    %   key (ANTHROPIC_API_KEY) and internet.
+    %
     %   "Amplifier..." opens MultiClampPanel on the same amplifier objects, so
     %   changes made there are logged in the recording.
 
@@ -55,6 +66,8 @@ classdef EPRig < handle
         RC = []                      % EPRCCheck: test pulses while recording
         Smart = []                   % EPSmartIV: the running smart button
         SmartView = []               % its results window
+        Agent = []                   % EPAgent: the experiment agent (Agent tab)
+        AgentRig = []                % its tools on this rig (EPAgentRig), when not simulated
     end
 
     properties (Access = private)
@@ -224,6 +237,71 @@ classdef EPRig < handle
             tf = ~isempty(obj.Smart) && isvalid(obj.Smart) && obj.Smart.isRunning();
         end
 
+        function ag = runAgent(obj, goal, opts)
+            %RUNAGENT Start the experiment agent on a goal (the Agent tab's Ask button).
+            %   app.runAgent("Characterize this cell's passive and active properties", Channel=2)
+            %   app.runAgent(goal, Simulated=true)          % on a model cell, no amplifier changes
+            %   Options: Channel, Simulated, Context (struct: cell, internal, bath,
+            %   temperature; default the tab's fields), MaxMinutes, MaxTools,
+            %   MaxDollars, HealthChecks, Client (default EPClaudeClient), AutoAnswer.
+            arguments
+                obj
+                goal (1,1) string
+                opts.Channel (1,1) double = obj.UI.agentCh.Value
+                opts.Simulated (1,1) logical = obj.UI.agentSim.Value
+                opts.Context = []
+                opts.MaxMinutes (1,1) double = obj.UI.agentMinutes.Value
+                opts.MaxTools (1,1) double = 60
+                opts.MaxDollars (1,1) double = obj.UI.agentDollars.Value
+                opts.HealthChecks (1,1) logical = true
+                opts.Client = []
+                opts.AutoAnswer = []
+            end
+            if obj.agentRunning(), error("EPRig:agent", "The agent is already running."); end
+            ctx = opts.Context;
+            if isempty(ctx)
+                u = obj.UI;
+                ctx = struct("cell", string(u.agentCell.Value), "internal", string(u.agentInternal.Value), ...
+                    "bath", string(u.agentBath.Value), "temperature", string(u.agentTemp.Value));
+            end
+            if opts.Simulated
+                dir = string(obj.UI.saveDir.Value); if ~isfolder(dir), dir = string(tempdir); end
+                backend = EPAgentSim(Channel=opts.Channel, OutDir=dir, HealthChecks=opts.HealthChecks);
+                obj.AgentRig = [];
+            else
+                if ~obj.Acq.IsRunning
+                    error("EPRig:recording", "Start recording first (Record tab): the agent's experiments are logged in the recording.");
+                end
+                if obj.smartRunning() || (~isempty(obj.Runner) && isvalid(obj.Runner) && obj.Runner.isRunning())
+                    error("EPRig:busy", "A protocol or the smart IV is running.");
+                end
+                backend = EPAgentRig(obj, opts.Channel);
+                backend.HealthChecks = opts.HealthChecks;
+                obj.AgentRig = backend;
+            end
+            client = opts.Client;
+            if isempty(client), client = EPClaudeClient(); end
+            if ~isempty(obj.Agent) && isvalid(obj.Agent), delete(obj.Agent); end
+            obj.Agent = EPAgent(Client=client, Backend=backend, Context=ctx, MaxMinutes=opts.MaxMinutes, ...
+                MaxTools=opts.MaxTools, MaxDollars=opts.MaxDollars, HealthChecks=opts.HealthChecks, ...
+                AutoAnswer=opts.AutoAnswer, UpdateFcn=@(a) obj.onAgent(a));
+            obj.UI.agentAsked = 0;
+            try, setpref("sabalab_ep", "agentContext", ctx); catch, end
+            obj.Agent.start(goal);
+            if ~isempty(obj.Chart) && ~opts.Simulated
+                obj.Chart.mark(obj.Acq.currentScanEstimate(), "agent", "note");
+            end
+            ag = obj.Agent;
+        end
+
+        function stopAgent(obj)
+            if obj.agentRunning(), obj.Agent.stop(); end
+        end
+
+        function tf = agentRunning(obj)
+            tf = ~isempty(obj.Agent) && isvalid(obj.Agent) && obj.Agent.isRunning();
+        end
+
         function stopProtocol(obj)
             %STOPPROTOCOL End the protocol after the sweep that is playing.
             if ~isempty(obj.Runner) && isvalid(obj.Runner), obj.Runner.stop(); end
@@ -254,6 +332,7 @@ classdef EPRig < handle
         end
 
         function stopRecording(obj)
+            if obj.agentRunning() && ~isempty(obj.AgentRig), obj.Agent.stop("the recording stopped"); end
             if obj.smartRunning(), obj.Smart.abort(); end
             if ~isempty(obj.Runner) && isvalid(obj.Runner) && obj.Runner.isRunning()
                 obj.Runner.abort();
@@ -296,6 +375,11 @@ classdef EPRig < handle
 
         function delete(obj)
             if ~isempty(obj.Timer) && isvalid(obj.Timer), stop(obj.Timer); delete(obj.Timer); end
+            if ~isempty(obj.Agent) && isvalid(obj.Agent)
+                obj.Agent.UpdateFcn = []; try, obj.Agent.stop("the rig window closed"); catch, end
+                delete(obj.Agent);
+            end
+            if ~isempty(obj.AgentRig) && isvalid(obj.AgentRig), delete(obj.AgentRig); end
             try, obj.Scope.stop(); catch, end
             if ~isempty(obj.Runner) && isvalid(obj.Runner), try, obj.Runner.abort(); catch, end, delete(obj.Runner); end
             if ~isempty(obj.Smart) && isvalid(obj.Smart), try, obj.Smart.abort(); catch, end, delete(obj.Smart); end
@@ -329,6 +413,7 @@ classdef EPRig < handle
             obj.UI.scopeTab = uitab(tg, Title="Scope");
             obj.UI.recordTab = uitab(tg, Title="Record");
             obj.UI.protocolsTab = uitab(tg, Title="Protocols");
+            obj.UI.agentTab = uitab(tg, Title="Agent");
             obj.UI.settingsTab = uitab(tg, Title="Settings");
             tg.SelectionChangedFcn = @(~, e) obj.onTab(e.NewValue);
             obj.UI.status = uilabel(g, Text="", FontColor=[0.3 0.3 0.3]);
@@ -344,6 +429,7 @@ classdef EPRig < handle
                 RunFcn=@(name) obj.runProtocol(name), PauseFcn=@() obj.pauseProtocol(), ...
                 StopFcn=@() obj.stopProtocol(), ChangedFcn=@() obj.fillProtocolList());
             obj.fillProtocolList();
+            obj.buildAgent(obj.UI.agentTab);
             obj.Settings = RigSettingsPanel(obj.UI.settingsTab, ApplyFcn=@(c) obj.applySettings(c), ...
                 CanApplyFcn=@() obj.busyReason());
             obj.showRigInfo();
@@ -370,6 +456,7 @@ classdef EPRig < handle
             obj.Chart.addBlock(x, first, acq);
             if ~isempty(obj.RC) && isvalid(obj.RC), obj.RC.addBlock(x, first, acq); end
             if ~isempty(obj.Smart) && isvalid(obj.Smart), obj.Smart.addBlock(x, first, acq); end
+            if ~isempty(obj.AgentRig) && isvalid(obj.AgentRig), obj.AgentRig.addBlock(x, first, acq); end
         end
 
         function onRC(obj, rc)
@@ -632,6 +719,138 @@ classdef EPRig < handle
             obj.UI.chartPanel = uipanel(g, BorderType="none");
         end
 
+        function buildAgent(obj, tab)
+            g = uigridlayout(tab, [1 2], ColumnWidth={380, "1x"}, Padding=[6 6 6 6]);
+            ctx = struct("cell", "", "internal", "", "bath", "", "temperature", "");
+            try, ctx = getpref("sabalab_ep", "agentContext", ctx); catch, end
+            c = uigridlayout(g, [17 2], ColumnWidth={100, "1x"}, RowSpacing=6, ...
+                RowHeight={20, 24, 24, 24, 24, 24, 24, 24, 24, 20, 120, 28, 30, 60, 28, "1x", 30});
+            lab = uilabel(c, Text="Context (sent with every goal)", FontWeight="bold"); lab.Layout.Column = [1 2];
+            uilabel(c, Text="Cell / prep");
+            obj.UI.agentCell = uieditfield(c, Value=ctx.cell, Placeholder="e.g. CA1 pyramidal, acute slice, P30 mouse");
+            uilabel(c, Text="Internal");
+            obj.UI.agentInternal = uieditfield(c, Value=ctx.internal, Placeholder="e.g. K-gluconate, ECl about -70 mV");
+            uilabel(c, Text="Bath / drugs");
+            obj.UI.agentBath = uieditfield(c, Value=ctx.bath, Placeholder="e.g. ACSF, no blockers");
+            uilabel(c, Text="Temperature");
+            obj.UI.agentTemp = uieditfield(c, Value=ctx.temperature, Placeholder="e.g. 32 C");
+            cfg = rigConfig(); chs = [cfg.amp.channel];
+            uilabel(c, Text="Channel");
+            obj.UI.agentCh = uidropdown(c, Items="Ch" + string(chs), ItemsData=chs, Value=chs(end));
+            obj.UI.agentSim = uicheckbox(c, Text="Simulated cell (no recording or amplifier needed)", Value=false);
+            obj.UI.agentSim.Layout.Column = [1 2];
+            uilabel(c, Text="Limit (min)");
+            obj.UI.agentMinutes = uispinner(c, Value=30, Limits=[2 240], Step=5);
+            uilabel(c, Text="Limit (US$)");
+            obj.UI.agentDollars = uispinner(c, Value=5, Limits=[0.5 100], Step=0.5, ValueDisplayFormat="$%.2f");
+            lab = uilabel(c, Text="Goal", FontWeight="bold"); lab.Layout.Column = [1 2];
+            obj.UI.agentGoal = uitextarea(c, Value="Run a series of experiments to characterize the active and passive " + ...
+                "properties of this cell and of its spontaneous inputs.");
+            obj.UI.agentGoal.Layout.Column = [1 2];
+            b = uigridlayout(c, [1 3], Padding=[0 0 0 0], ColumnSpacing=6); b.Layout.Column = [1 2];
+            obj.UI.agentAsk = uibutton(b, Text="Ask Claude", FontWeight="bold", ButtonPushedFcn=@(~, ~) obj.agentAskPushed());
+            obj.UI.agentPause = uibutton(b, Text="Pause", Enable="off", ButtonPushedFcn=@(~, ~) obj.agentPausePushed());
+            obj.UI.agentStop = uibutton(b, Text="Stop", Enable="off", ButtonPushedFcn=@(~, ~) obj.stopAgent());
+            [~, kind] = EPClaudeClient.credentials();
+            keyTxt = "API key: found"; if kind == "token", keyTxt = "Signed in with ant"; end
+            if kind == "", keyTxt = "No API key: set ANTHROPIC_API_KEY (or setSecret(""anthropic"")) and restart."; end
+            obj.UI.agentKey = uilabel(c, Text=keyTxt, WordWrap="on", FontSize=11, ...
+                FontColor=ifelse(kind == "", [0.8 0.1 0.1], [0.3 0.3 0.3]));
+            obj.UI.agentKey.Layout.Column = [1 2];
+            obj.UI.agentStatus = uilabel(c, Text="", WordWrap="on", VerticalAlignment="top", FontColor=[0 0.4 0.7]);
+            obj.UI.agentStatus.Layout.Column = [1 2];
+            obj.UI.agentReport = uibutton(c, Text="Open report", Enable="off", ButtonPushedFcn=@(~, ~) obj.openAgentReport());
+            obj.UI.agentReport.Layout.Column = [1 2];
+            spacer = uilabel(c, Text=""); spacer.Layout.Column = [1 2];
+            lab = uilabel(c, Text="Claude can only use the rig's agent tools, within their limits. Amplifier changes need your OK, one by one or with the plan.", ...
+                FontSize=10, FontColor=[0.45 0.45 0.45], WordWrap="on"); lab.Layout.Column = [1 2];
+            r = uigridlayout(g, [5 1], RowHeight={20, 170, 28, 20, "1x"}, RowSpacing=6);
+            uilabel(r, Text="Plan", FontWeight="bold");
+            obj.UI.agentPlan = uitextarea(r, Value="", Editable="off", FontName="Consolas");
+            p = uigridlayout(r, [1 4], ColumnWidth={90, 230, 80, "1x"}, Padding=[0 0 0 0], ColumnSpacing=6);
+            obj.UI.agentApprove = uibutton(p, Text="Approve", Enable="off", ...
+                ButtonPushedFcn=@(~, ~) obj.agentPlanAnswer("Approve"));
+            obj.UI.agentApproveAll = uibutton(p, Text="Approve with its amplifier changes", Enable="off", ...
+                Tooltip="The mode and holding changes listed in the plan then run without asking, in that order", ...
+                ButtonPushedFcn=@(~, ~) obj.agentPlanAnswer("Approve with its amplifier changes"));
+            obj.UI.agentRevise = uibutton(p, Text="Revise", Enable="off", ...
+                ButtonPushedFcn=@(~, ~) obj.agentPlanAnswer("Revise"));
+            obj.UI.agentComment = uieditfield(p, Value="", Placeholder="comment for Revise (or with Approve)");
+            uilabel(r, Text="Log", FontWeight="bold");
+            obj.UI.agentLog = uitextarea(r, Value="", Editable="off", FontName="Consolas", FontSize=11);
+            obj.UI.agentAsked = 0;
+        end
+
+        function agentAskPushed(obj)
+            goal = strjoin(string(obj.UI.agentGoal.Value), newline);
+            try
+                obj.runAgent(goal);
+            catch e
+                obj.status("Agent: " + e.message, true);
+                obj.UI.agentStatus.Text = e.message;
+            end
+        end
+
+        function agentPausePushed(obj)
+            if ~obj.agentRunning(), return; end
+            if obj.Agent.Paused, obj.Agent.resume(); else, obj.Agent.pause(); end
+        end
+
+        function agentPlanAnswer(obj, choice)
+            if ~obj.agentRunning() || isempty(obj.Agent.Question) || obj.Agent.Question.kind ~= "plan", return; end
+            c = string(obj.UI.agentComment.Value);
+            if choice == "Revise" && strtrim(c) == ""
+                obj.status("Say what to change in the comment box, then Revise.", true); return
+            end
+            obj.UI.agentComment.Value = "";
+            obj.Agent.answer(choice, c);
+        end
+
+        function openAgentReport(obj)
+            if isempty(obj.Agent) || ~isvalid(obj.Agent) || obj.Agent.ReportFile == "", return; end
+            [d, n] = fileparts(obj.Agent.ReportFile);
+            h = fullfile(d, n + ".html");
+            if isfile(h), web(h, "-browser"); else, open(obj.Agent.ReportFile); end
+        end
+
+        function onAgent(obj, ag)
+            % the agent changed: log, status, plan, questions
+            if ~isvalid(obj) || isempty(obj.Figure) || ~isvalid(obj.Figure), return; end
+            u = obj.UI;
+            lines = strings(numel(ag.Log), 1);
+            for k = 1:numel(ag.Log)
+                e = ag.Log(k);
+                lines(k) = sprintf("[%02d:%02d] %-6s %s", floor(e.time / 60), floor(mod(e.time, 60)), e.kind, e.text);
+            end
+            if ~isequal(string(u.agentLog.Value), lines)
+                u.agentLog.Value = lines; scroll(u.agentLog, "bottom");
+            end
+            u.agentStatus.Text = ag.status();
+            running = ag.isRunning();
+            u.agentAsk.Enable = ~running; u.agentStop.Enable = running; u.agentPause.Enable = running;
+            u.agentPause.Text = "Pause"; if ag.Paused, u.agentPause.Text = "Resume"; end
+            set([u.agentCh, u.agentSim], Enable=~running);
+            q = ag.Question;
+            isPlan = ~isempty(q) && q.kind == "plan";
+            set([u.agentApprove, u.agentApproveAll, u.agentRevise], Enable=isPlan);
+            if isPlan, u.agentPlan.Value = q.text; end
+            if ~isempty(q) && ~isPlan && obj.UI.agentAsked ~= numel(ag.Log)
+                obj.UI.agentAsked = numel(ag.Log);
+                ttl = "Claude asks"; if q.kind == "approval", ttl = "Approve an amplifier change?"; end
+                if q.kind == "health", ttl = "Cell health"; end
+                uiconfirm(obj.Figure, q.text, ttl, Options=cellstr(q.choices), DefaultOption=1, ...
+                    CancelOption=numel(q.choices), CloseFcn=@(~, e) obj.agentDialogAnswer(ag, q, e.SelectedOption));
+            end
+            if ag.State == "done"
+                u.agentReport.Enable = ag.ReportFile ~= "";
+                obj.status("Agent: " + ag.StopReason, startsWith(ag.StopReason, ["error", "stopped", "no cell", "Claude declined"]));
+            end
+        end
+
+        function agentDialogAnswer(~, ag, q, choice)
+            if isvalid(ag) && ~isempty(ag.Question) && isequal(ag.Question, q), ag.answer(string(choice)); end
+        end
+
         %% callbacks
         function onTab(obj, tab)
             if tab == obj.UI.recordTab && obj.Scope.IsRunning
@@ -789,4 +1008,8 @@ e = max(-4, min(4, e));
 x = v / 10^(3 * e);
 if abs(x) >= 100, f = "%.0f"; elseif abs(x) >= 10, f = "%.1f"; else, f = "%.2f"; end
 s = sprintf(f + " %s%s", x, p(e + 5), u);
+end
+
+function v = ifelse(c, a, b)
+if c, v = a; else, v = b; end
 end
